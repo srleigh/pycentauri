@@ -12,8 +12,8 @@ from pycentauri.models import PrintStatus
 from pycentauri.notify import Message, PrintNotifier, ntfy_sender
 
 
-def st(code: int | None, name: str | None = "cones.gcode") -> Any:
-    return SimpleNamespace(print_status=code, filename=name)
+def st(code: int | None, name: str | None = "cones.gcode", bed: float | None = 60.0) -> Any:
+    return SimpleNamespace(print_status=code, filename=name, temp_bed=bed)
 
 
 class Box:
@@ -24,23 +24,48 @@ class Box:
         self.sent.append(msg)
 
 
-async def test_finished_print_is_announced_after_the_delay() -> None:
+async def test_finished_print_is_announced_when_the_bed_has_cooled() -> None:
     box = Box()
-    n = PrintNotifier(box.send, delay_s=0.05)
-    n.observe(st(PrintStatus.PRINTING))
-    n.observe(st(PrintStatus.COMPLETED))
+    n = PrintNotifier(box.send, bed_temp_c=40, max_wait_s=3600)
+    n.observe(st(PrintStatus.PRINTING, bed=60))
+    n.observe(st(PrintStatus.COMPLETED, bed=59))
+    n.observe(st(PrintStatus.COMPLETED, bed=48))
     await asyncio.sleep(0.01)
-    assert box.sent == []  # still cooling
+    assert box.sent == []  # still warm
+    n.observe(st(PrintStatus.IDLE, bed=39.6))
     await n.wait_pending()
     assert len(box.sent) == 1
     assert box.sent[0].title == "Print finished"
     assert "cones.gcode" in box.sent[0].body
-    assert "cooled" in box.sent[0].body
+    assert "40 °C" in box.sent[0].body
+    # later updates don't repeat it
+    n.observe(st(PrintStatus.IDLE, bed=30))
+    await n.wait_pending()
+    assert len(box.sent) == 1
+
+
+async def test_finished_print_falls_back_to_the_timer_without_temperatures() -> None:
+    box = Box()
+    n = PrintNotifier(box.send, bed_temp_c=40, max_wait_s=0.05)
+    n.observe(st(PrintStatus.PRINTING, bed=None))
+    n.observe(st(PrintStatus.COMPLETED, bed=None))
+    await n.wait_pending()
+    assert len(box.sent) == 1
+    assert "finished" in box.sent[0].body
+
+
+async def test_bed_already_cool_at_the_end_announces_at_once() -> None:
+    box = Box()
+    n = PrintNotifier(box.send, bed_temp_c=40, max_wait_s=3600)
+    n.observe(st(PrintStatus.PRINTING, bed=35))  # e.g. a print with the bed heater off
+    n.observe(st(PrintStatus.COMPLETED, bed=35))
+    await n.wait_pending()
+    assert len(box.sent) == 1
 
 
 async def test_finished_print_already_on_the_bed_at_startup_sends_nothing() -> None:
     box = Box()
-    n = PrintNotifier(box.send, delay_s=0)
+    n = PrintNotifier(box.send, max_wait_s=0)
     n.observe(st(PrintStatus.COMPLETED))
     n.observe(st(PrintStatus.IDLE))
     await n.wait_pending()
@@ -49,7 +74,7 @@ async def test_finished_print_already_on_the_bed_at_startup_sends_nothing() -> N
 
 async def test_stopped_and_failed_prints_are_announced_at_once() -> None:
     box = Box()
-    n = PrintNotifier(box.send, delay_s=3600)
+    n = PrintNotifier(box.send, max_wait_s=3600)
     n.observe(st(PrintStatus.PRINTING))
     n.observe(st(PrintStatus.STOPPED))
     await n.wait_pending()
@@ -62,7 +87,7 @@ async def test_stopped_and_failed_prints_are_announced_at_once() -> None:
 
 async def test_starting_a_new_print_cancels_the_waiting_message() -> None:
     box = Box()
-    n = PrintNotifier(box.send, delay_s=0.05)
+    n = PrintNotifier(box.send, max_wait_s=0.05)
     n.observe(st(PrintStatus.PRINTING, "a.gcode"))
     n.observe(st(PrintStatus.COMPLETED, "a.gcode"))
     n.observe(st(PrintStatus.PREHEATING, "b.gcode"))  # next print started within the delay
@@ -72,7 +97,7 @@ async def test_starting_a_new_print_cancels_the_waiting_message() -> None:
 
 async def test_pauses_and_filament_switches_are_not_the_end() -> None:
     box = Box()
-    n = PrintNotifier(box.send, delay_s=0)
+    n = PrintNotifier(box.send, max_wait_s=0)
     for code in (
         PrintStatus.PRINTING,
         PrintStatus.PAUSED,
@@ -86,7 +111,7 @@ async def test_pauses_and_filament_switches_are_not_the_end() -> None:
 
 async def test_file_name_is_remembered_when_the_final_update_lacks_it() -> None:
     box = Box()
-    n = PrintNotifier(box.send, delay_s=0)
+    n = PrintNotifier(box.send, max_wait_s=0)
     n.observe(st(PrintStatus.PRINTING, "seesaw.gcode"))
     n.observe(st(PrintStatus.COMPLETED, None))
     await n.wait_pending()

@@ -409,7 +409,11 @@ def create_app(
         notifier: PrintNotifier | None = None
         notify_task: asyncio.Task[None] | None = None
         if notify is not None:
-            notifier = PrintNotifier(ntfy_sender(notify.ntfy_url), delay_s=notify.delay_s)
+            notifier = PrintNotifier(
+                ntfy_sender(notify.ntfy_url),
+                bed_temp_c=notify.bed_temp_c,
+                max_wait_s=notify.max_wait_s,
+            )
             notify_task = asyncio.create_task(notifier.run(manager), name="pycentauri-notifier")
         await manager.start()
         try:

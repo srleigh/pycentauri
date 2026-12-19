@@ -237,15 +237,17 @@ centauri server --host 192.168.1.189 --access-code Ab3dEf \
 centauri server --host 192.168.1.209 --check-updates
 
 # Phone notification when a print ends (ntfy; off unless set). A finished
-# print is announced 15 minutes later, when the plate has cooled.
+# print is announced once the bed has cooled to 40 °C.
 centauri server --host 192.168.1.209 --notify-ntfy https://ntfy.sh/<secret-topic>
 ```
 
 **Notifications** (`--notify-ntfy`, or `PYCENTAURI_NOTIFY_NTFY`): install the
 [ntfy](https://ntfy.sh) app, subscribe to a long random topic name (anyone who
 knows it can read and send), and pass the topic URL. A finished print is
-announced after `--notify-delay` minutes (default 15, so the plate has cooled
-and the part comes off easily); a stopped or failed print at once. Only print
+announced once the bed has cooled to `--notify-bed-temp` (default 40 °C, when
+the part comes off easily), read from the printer's status; after
+`--notify-max-wait` minutes at most (default 60) if no temperature arrives. A
+stopped or failed print is announced at once. Only print
 ends seen while the server runs count, so a restart doesn't re-announce an old
 print. This is one HTTP POST per print to the URL you give, which can also be
 your own ntfy server.

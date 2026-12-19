@@ -760,11 +760,17 @@ def cmd_server(
             "a print finishes, stops or fails. Off unless set."
         ),
     ),
-    notify_delay: float = typer.Option(
-        15.0,
-        "--notify-delay",
-        envvar="PYCENTAURI_NOTIFY_DELAY",
-        help="Minutes to wait after a print finishes before notifying (the plate cools).",
+    notify_bed_temp: float = typer.Option(
+        40.0,
+        "--notify-bed-temp",
+        envvar="PYCENTAURI_NOTIFY_BED_TEMP",
+        help="Announce a finished print once the bed has cooled to this temperature (°C).",
+    ),
+    notify_max_wait: float = typer.Option(
+        60.0,
+        "--notify-max-wait",
+        envvar="PYCENTAURI_NOTIFY_MAX_WAIT",
+        help="Announce a finished print after this many minutes at most, cool or not.",
     ),
 ) -> None:
     """Run the HTTP + SSE server (requires `pip install 'pycentauri[server]'`)."""
@@ -784,7 +790,11 @@ def cmd_server(
     if notify_ntfy:
         from pycentauri.notify import NotifyConfig
 
-        notify_cfg = NotifyConfig(ntfy_url=notify_ntfy, delay_s=max(0.0, notify_delay) * 60)
+        notify_cfg = NotifyConfig(
+            ntfy_url=notify_ntfy,
+            bed_temp_c=notify_bed_temp,
+            max_wait_s=max(0.0, notify_max_wait) * 60,
+        )
 
     rtsp_cfg = None
     if rtsp:
