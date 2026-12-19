@@ -288,6 +288,7 @@ with `--enable-control`.
 | `POST` | `/files/upload` | multipart `file=@model.gcode` (+ optional `start=true`) † |
 | `POST` | `/files/delete` | `{"filenames": ["a.gcode"], "storage": "local"}` — refuses the printing file † |
 | `GET` | `/files` | `?storage=local&limit=100` — file list |
+| `GET` | `/files/thumbnail` | `?filename=a.gcode&storage=local` — the preview image the slicer put in the file (what the printer's screen shows); `404` if none |
 | `GET` | `/disk` | Disk usage: `total_bytes`, `used_bytes` (CC2; `501` on CC1) |
 | `GET` | `/history` | Print job history |
 | `POST` | `/light` | `{"on": true}` — chamber light † |

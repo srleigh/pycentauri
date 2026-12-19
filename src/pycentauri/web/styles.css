@@ -205,6 +205,16 @@ body {
 
 /* ---- Job panel -------------------------------------------- */
 
+.job-thumb {
+  display: block;
+  width: 144px;
+  height: 144px;
+  margin: 0 auto 8px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #fff;
+}
+.job-thumb[hidden] { display: none; }
 .job-name {
   font-family: var(--f-label);
   font-size: 13px;
@@ -633,6 +643,15 @@ body {
   gap: 8px;
   padding: 4px 8px;
 }
+.files-thumb {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  border-radius: 3px;
+  background: #fff;
+}
+span.files-thumb { background: none; }
 .files-row:nth-child(even) { background: rgba(255, 255, 255, 0.02); }
 .files-name {
   flex: 1;

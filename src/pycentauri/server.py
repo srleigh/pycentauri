@@ -32,6 +32,7 @@ import logging
 import os
 import subprocess
 import tempfile
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.resources import files as resource_files
@@ -46,6 +47,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from pycentauri import __version__, mjpeg_broadcast
 from pycentauri import rtsp as rtsp_module
+from pycentauri import thumbnail as thumbnail_module
 from pycentauri.camera import CAMERA_PATH
 from pycentauri.client import (
     ControlDisabledError,
@@ -291,6 +293,19 @@ class LightBody(BaseModel):
 
 
 # --- Dependency helpers -----------------------------------------------------
+
+
+def _check_filename(filename: str) -> None:
+    """Reject names that could leave the printer's file folder."""
+    if not filename:
+        raise HTTPException(status_code=400, detail="filename is required")
+    if (
+        "/" in filename
+        or "\\" in filename
+        or filename in (".", "..")
+        or any(ord(c) < 32 for c in filename)
+    ):
+        raise HTTPException(status_code=400, detail="invalid filename")
 
 
 def get_manager(request: Request) -> PrinterManager:
@@ -615,6 +630,40 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(err)) from err
         return {"ok": True, "deleted": filenames, "response": result}
 
+    thumb_cache: OrderedDict[tuple[str, str, str], tuple[bytes, str] | None] = OrderedDict()
+
+    @app.get("/files/thumbnail", tags=["read"], response_class=Response)
+    async def file_thumbnail(
+        manager: PrinterManager = Depends(get_manager),
+        filename: str = "",
+        storage: str = "local",
+        v: str = "",
+    ) -> Response:
+        """The preview image the slicer embedded in a gcode file on the printer (the
+        picture the printer's screen shows). 404 if the file has none. Pass ``v`` (e.g.
+        the file's create_time) to cache it in the browser."""
+        _check_filename(filename)
+        key = (storage, filename, v)
+        if key in thumb_cache:
+            thumb_cache.move_to_end(key)
+            found = thumb_cache[key]
+        else:
+            url = manager.printer.file_download_url(filename, storage)
+            try:
+                found = await thumbnail_module.fetch_thumbnail(url)
+            except Exception as err:  # printer HTTP errors of any kind
+                raise HTTPException(status_code=502, detail=f"could not read file: {err}") from err
+            thumb_cache[key] = found
+            while len(thumb_cache) > 128:
+                thumb_cache.popitem(last=False)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no thumbnail in this file")
+        data, media = found
+        age = 86400 if v else 300
+        return Response(
+            data, media_type=media, headers={"Cache-Control": f"private, max-age={age}"}
+        )
+
     @app.get("/files/download", tags=["read"])
     async def download_file(
         manager: PrinterManager = Depends(get_manager),
@@ -622,15 +671,7 @@ def create_app(
         storage: str = "local",
     ) -> StreamingResponse:
         """Stream a gcode file from the printer to the browser."""
-        if not filename:
-            raise HTTPException(status_code=400, detail="filename is required")
-        if (
-            "/" in filename
-            or "\\" in filename
-            or filename in (".", "..")
-            or any(ord(c) < 32 for c in filename)
-        ):
-            raise HTTPException(status_code=400, detail="invalid filename")
+        _check_filename(filename)
         import httpx
 
         url = manager.printer.file_download_url(filename, storage)

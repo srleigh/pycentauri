@@ -7,6 +7,11 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Print previews.** The dashboard shows the picture the slicer embedded in
+  the G-code (the one on the printer's screen) for the current job, and small
+  previews in the file list and print history. New endpoint
+  `GET /files/thumbnail?filename=…&storage=…`: reads only the file's header
+  from the printer and returns the largest PNG/JPEG thumbnail (cached).
 - **Phone notifications when a print ends** (`centauri server --notify-ntfy
   <topic URL>`, off by default). A finished print is announced once the
   bed has cooled to `--notify-bed-temp` (default 43 °C), or after

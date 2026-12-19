@@ -124,6 +124,41 @@ async function loadInfo() {
   }
 }
 
+// Preview image the slicer embedded in a gcode file (what the printer's screen shows).
+function thumbUrl(name, storage, version) {
+  let url = `/files/thumbnail?filename=${encodeURIComponent(name)}&storage=${encodeURIComponent(storage)}`;
+  if (version) url += `&v=${encodeURIComponent(version)}`;
+  return url;
+}
+
+function thumbImg(name, storage, version) {
+  const img = document.createElement("img");
+  img.className = "files-thumb";
+  img.loading = "lazy";
+  img.alt = "";
+  img.src = thumbUrl(name, storage, version);
+  // no preview in the file (or the file is gone): keep the row's layout, show nothing
+  img.addEventListener("error", () => { img.style.visibility = "hidden"; });
+  return img;
+}
+
+let jobThumbFor = null;
+function renderJobThumb(filename) {
+  if (filename === jobThumbFor) return;
+  jobThumbFor = filename;
+  const img = $("job-thumb");
+  if (!img) return;
+  img.hidden = true;
+  if (!filename) { img.removeAttribute("src"); return; }
+  // the job's file is usually on internal storage; fall back to the USB stick
+  const tries = ["local", "u-disk"];
+  img.onload = () => { img.hidden = false; };
+  img.onerror = () => {
+    if (tries.length && jobThumbFor === filename) img.src = thumbUrl(filename, tries.shift());
+  };
+  img.src = thumbUrl(filename, tries.shift());
+}
+
 function renderStatus(raw) {
   const pi = raw.PrintInfo || {};
   const pstatus = pi.Status;
@@ -131,6 +166,7 @@ function renderStatus(raw) {
 
   // Job name
   $("filename").textContent = filename || "— · AWAITING ·";
+  renderJobThumb(filename);
 
   // Progress
   const progress = pi.Progress;
@@ -806,6 +842,7 @@ function renderFiles(data) {
   for (const f of files) {
     const row = document.createElement("div");
     row.className = "files-row";
+    row.appendChild(thumbImg(f.filename, storage, f.create_time));
     const name = document.createElement("span");
     name.className = "files-name";
     name.textContent = f.filename;
@@ -955,6 +992,8 @@ function renderHistory(data) {
   for (const t of tasks) {
     const row = document.createElement("div");
     row.className = "files-row";
+    if (t.task_name) row.appendChild(thumbImg(t.task_name, "local"));
+    else row.appendChild(document.createElement("span")).className = "files-thumb";
     const name = document.createElement("span");
     name.className = "files-name";
     name.textContent = t.task_name || "?";
