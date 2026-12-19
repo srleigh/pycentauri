@@ -902,7 +902,7 @@ async function deleteFile(name, storage) {
 }
 
 async function startPrintFile(name, storage) {
-  if (!confirm(`Start printing "${name}"?`)) return;
+  if (!confirm(`Start printing "${name}"?\n\nIs the bed clear?`)) return;
   setFilesMsg(`starting ${name}…`);
   try {
     const r = await fetch("/print/start", {
