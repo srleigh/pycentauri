@@ -1,7 +1,7 @@
 """Phone notifications when a print ends, via `ntfy <https://ntfy.sh>`_ (opt-in).
 
 A finished print is announced once the bed has cooled to a temperature where
-the part comes off easily (40 °C by default), read from the printer's own status
+the part comes off easily (43 °C by default: PLA comes off easily), read from the printer's own status
 updates; if the printer stops reporting the bed temperature, after at most an
 hour. A print that stops or fails is announced at once.
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BED_TEMP_C = 40.0
+DEFAULT_BED_TEMP_C = 43.0
 DEFAULT_MAX_WAIT_MIN = 60.0
 # States in which no job is running (see Status.active_filename).
 _NOT_RUNNING = {PrintStatus.IDLE, PrintStatus.STOPPED, PrintStatus.COMPLETED, PrintStatus.ERROR}

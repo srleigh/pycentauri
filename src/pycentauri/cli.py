@@ -761,7 +761,7 @@ def cmd_server(
         ),
     ),
     notify_bed_temp: float = typer.Option(
-        40.0,
+        43.0,
         "--notify-bed-temp",
         envvar="PYCENTAURI_NOTIFY_BED_TEMP",
         help="Announce a finished print once the bed has cooled to this temperature (°C).",

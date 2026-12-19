@@ -9,7 +9,7 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Phone notifications when a print ends** (`centauri server --notify-ntfy
   <topic URL>`, off by default). A finished print is announced once the
-  bed has cooled to `--notify-bed-temp` (default 40 °C), or after
+  bed has cooled to `--notify-bed-temp` (default 43 °C), or after
   `--notify-max-wait` minutes (default 60) without temperature updates; a
   stopped or failed print at once, via one POST to an [ntfy](https://ntfy.sh)
   topic. The print dialog asks "Is the bed clear?".
