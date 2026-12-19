@@ -751,6 +751,21 @@ def cmd_server(
             "dashboard. Off by default — this is the only outbound (non-printer) call."
         ),
     ),
+    notify_ntfy: str | None = typer.Option(
+        None,
+        "--notify-ntfy",
+        envvar="PYCENTAURI_NOTIFY_NTFY",
+        help=(
+            "ntfy topic URL (e.g. https://ntfy.sh/<secret-topic>): a phone notification when "
+            "a print finishes, stops or fails. Off unless set."
+        ),
+    ),
+    notify_delay: float = typer.Option(
+        15.0,
+        "--notify-delay",
+        envvar="PYCENTAURI_NOTIFY_DELAY",
+        help="Minutes to wait after a print finishes before notifying (the plate cools).",
+    ),
 ) -> None:
     """Run the HTTP + SSE server (requires `pip install 'pycentauri[server]'`)."""
     try:
@@ -764,6 +779,12 @@ def cmd_server(
         return await _resolve_target(host)
 
     h, mid = asyncio.run(resolve())
+
+    notify_cfg = None
+    if notify_ntfy:
+        from pycentauri.notify import NotifyConfig
+
+        notify_cfg = NotifyConfig(ntfy_url=notify_ntfy, delay_s=max(0.0, notify_delay) * 60)
 
     rtsp_cfg = None
     if rtsp:
@@ -788,6 +809,7 @@ def cmd_server(
         log_level=log_level,
         rtsp_config=rtsp_cfg,
         check_updates=check_updates,
+        notify=notify_cfg,
     )
 
 

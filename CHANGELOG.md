@@ -4,6 +4,15 @@ All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a
 Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Phone notifications when a print ends** (`centauri server --notify-ntfy
+  <topic URL>`, off by default). A finished print is announced after
+  `--notify-delay` minutes (default 15: the plate has cooled), a stopped or
+  failed print at once, via one POST to an [ntfy](https://ntfy.sh) topic.
+  Only transitions seen while running count, so restarts don't re-announce.
+
 ## [0.9.1] - 2026-08-07
 
 ### Changed

@@ -1,0 +1,159 @@
+"""Phone notifications when a print ends, via `ntfy <https://ntfy.sh>`_ (opt-in).
+
+A finished print is announced after a delay (15 minutes by default), so the
+build plate has cooled and the part comes off easily when you get there. A
+print that stops or fails is announced at once.
+
+Only transitions seen while running count: a server that starts up with a
+finished print still on the bed sends nothing. The message is one plain HTTP
+POST to the ntfy topic URL you configure (``https://ntfy.sh/<topic>`` or your
+own ntfy server); nothing is sent unless a topic is set.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import urllib.request
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pycentauri.models import PrintStatus
+
+if TYPE_CHECKING:
+    from pycentauri.models import Status
+    from pycentauri.server import PrinterManager
+
+log = logging.getLogger(__name__)
+
+DEFAULT_DELAY_MIN = 15.0
+# States in which no job is running (see Status.active_filename).
+_NOT_RUNNING = {PrintStatus.IDLE, PrintStatus.STOPPED, PrintStatus.COMPLETED, PrintStatus.ERROR}
+
+
+@dataclass
+class NotifyConfig:
+    """Where and when to notify. ``ntfy_url`` is the full topic URL."""
+
+    ntfy_url: str
+    delay_s: float = DEFAULT_DELAY_MIN * 60
+
+
+@dataclass
+class Message:
+    title: str
+    body: str
+    tags: str = ""
+    priority: str = "default"
+
+
+Sender = Callable[[Message], Awaitable[None]]
+
+
+def ntfy_sender(url: str, *, timeout: float = 10.0) -> Sender:
+    """A sender that POSTs to an ntfy topic URL. Fail-silent (logs a warning)."""
+
+    def post(msg: Message) -> None:
+        req = urllib.request.Request(url, data=msg.body.encode("utf-8"), method="POST")
+        req.add_header("Title", msg.title)
+        req.add_header("Priority", msg.priority)
+        if msg.tags:
+            req.add_header("Tags", msg.tags)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read()
+
+    async def send(msg: Message) -> None:
+        try:
+            await asyncio.to_thread(post, msg)
+        except Exception as err:
+            log.warning("ntfy notification failed: %r", err)
+
+    return send
+
+
+def _minutes(seconds: float) -> str:
+    m = round(seconds / 60)
+    return f"{m} minute{'s' if m != 1 else ''}"
+
+
+class PrintNotifier:
+    """Watches status updates and sends a message when a print ends."""
+
+    def __init__(self, send: Sender, *, delay_s: float = DEFAULT_DELAY_MIN * 60) -> None:
+        self._send = send
+        self.delay_s = delay_s
+        self._running = False
+        self._file: str | None = None
+        self._pending: asyncio.Task[None] | None = None
+
+    def observe(self, st: Status) -> None:
+        """Feed one status update. Schedules a message on a print's end."""
+        code = st.print_status
+        if code is None:
+            return
+        running = code not in _NOT_RUNNING
+        if running:
+            if not self._running:
+                # A new print: a "finished" message still waiting is moot.
+                self._cancel_pending()
+            self._file = st.filename or self._file
+        elif self._running:
+            name = st.filename or self._file or "the print"
+            if code == PrintStatus.COMPLETED:
+                self._schedule(
+                    Message(
+                        title="Print finished",
+                        body=(
+                            f"{name} finished {_minutes(self.delay_s)} ago. "
+                            "The plate has cooled: ready to take off."
+                        ),
+                        tags="white_check_mark",
+                    ),
+                    self.delay_s,
+                )
+            elif code == PrintStatus.STOPPED:
+                self._schedule(Message("Print stopped", f"{name} was stopped.", "stop_sign"), 0)
+            elif code == PrintStatus.ERROR:
+                self._schedule(
+                    Message("Print failed", f"{name} stopped with an error.", "warning", "high"), 0
+                )
+        self._running = running
+
+    def _schedule(self, msg: Message, delay_s: float) -> None:
+        self._cancel_pending()
+
+        async def later() -> None:
+            if delay_s > 0:
+                await asyncio.sleep(delay_s)
+            await self._send(msg)
+
+        self._pending = asyncio.create_task(later(), name="pycentauri-notify")
+
+    def _cancel_pending(self) -> None:
+        if self._pending is not None and not self._pending.done():
+            self._pending.cancel()
+        self._pending = None
+
+    async def wait_pending(self) -> None:
+        """Wait for a scheduled message (tests)."""
+        if self._pending is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pending
+
+    async def close(self) -> None:
+        self._cancel_pending()
+
+    async def run(self, manager: PrinterManager) -> None:
+        """Follow the printer's status stream for as long as the server runs,
+        surviving reconnects."""
+        while True:
+            try:
+                async for st in manager.printer.watch():
+                    self.observe(st)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:  # not connected yet, or the stream broke
+                log.debug("notifier waiting for printer: %r", err)
+            await asyncio.sleep(5.0)

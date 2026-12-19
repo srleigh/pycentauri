@@ -235,7 +235,20 @@ centauri server --host 192.168.1.189 --access-code Ab3dEf \
 # Opt in to a dashboard "update available" badge (the only outbound call;
 # off by default — a cached PyPI check every 12 h, fail-silent)
 centauri server --host 192.168.1.209 --check-updates
+
+# Phone notification when a print ends (ntfy; off unless set). A finished
+# print is announced 15 minutes later, when the plate has cooled.
+centauri server --host 192.168.1.209 --notify-ntfy https://ntfy.sh/<secret-topic>
 ```
+
+**Notifications** (`--notify-ntfy`, or `PYCENTAURI_NOTIFY_NTFY`): install the
+[ntfy](https://ntfy.sh) app, subscribe to a long random topic name (anyone who
+knows it can read and send), and pass the topic URL. A finished print is
+announced after `--notify-delay` minutes (default 15, so the plate has cooled
+and the part comes off easily); a stopped or failed print at once. Only print
+ends seen while the server runs count, so a restart doesn't re-announce an old
+print. This is one HTTP POST per print to the URL you give, which can also be
+your own ntfy server.
 
 The server holds a single long-lived connection to the printer
 (WebSocket for CC1, MQTT for CC2) with automatic reconnect and

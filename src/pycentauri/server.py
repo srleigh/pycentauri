@@ -56,6 +56,7 @@ from pycentauri.client import (
 from pycentauri.connect import connect_auto
 from pycentauri.discovery import DiscoveredPrinter
 from pycentauri.discovery import discover as lan_discover
+from pycentauri.notify import NotifyConfig, PrintNotifier, ntfy_sender
 
 log = logging.getLogger(__name__)
 
@@ -376,6 +377,7 @@ def create_app(
     access_code: str | None = None,
     rtsp_config: rtsp_module.RtspConfig | None = None,
     check_updates: bool = False,
+    notify: NotifyConfig | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -383,7 +385,8 @@ def create_app(
     connection lifecycle (WebSocket for CC1, MQTT for CC2 — auto-detected).
     Control endpoints are registered only when ``enable_control`` is ``True``.
     ``rtsp_config`` enables the ``/api/rtsp/*`` endpoints and the "STREAM"
-    panel in the web UI.
+    panel in the web UI. ``notify`` sends a phone notification (ntfy) when a
+    print ends.
     """
 
     @asynccontextmanager
@@ -403,10 +406,20 @@ def create_app(
             update_task = asyncio.create_task(
                 _update_check_loop(app.state.update), name="pycentauri-update-check"
             )
+        notifier: PrintNotifier | None = None
+        notify_task: asyncio.Task[None] | None = None
+        if notify is not None:
+            notifier = PrintNotifier(ntfy_sender(notify.ntfy_url), delay_s=notify.delay_s)
+            notify_task = asyncio.create_task(notifier.run(manager), name="pycentauri-notifier")
         await manager.start()
         try:
             yield
         finally:
+            if notify_task is not None and notifier is not None:
+                notify_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await notify_task
+                await notifier.close()
             if update_task is not None:
                 update_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -937,6 +950,7 @@ def run(
     log_level: str = "info",
     rtsp_config: rtsp_module.RtspConfig | None = None,
     check_updates: bool = False,
+    notify: NotifyConfig | None = None,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -958,6 +972,7 @@ def run(
         access_code=access_code,
         rtsp_config=rtsp_config,
         check_updates=check_updates,
+        notify=notify,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —
