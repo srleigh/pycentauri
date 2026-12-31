@@ -441,6 +441,8 @@ def create_app(
     vision: Any = None,
     obico: ObicoConfig | None = None,
     watchdog_settings: Path | None = None,
+    self_update: bool = False,
+    self_update_interval: float = 60.0,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -458,6 +460,8 @@ def create_app(
     Obico's spaghetti detector. The three detectors' switches and tuning can be
     changed while running (``/api/watchdog``, ``/ui/watchdog.html``) and are saved
     to ``watchdog_settings``; ``None`` for a detector starts it switched off.
+    ``self_update`` keeps pycentauri up to date from GitHub while nothing prints
+    (see :mod:`pycentauri.selfupdate`; ``/api/update``).
     """
     wd_cfg = watchdog if watchdog is not None else WatchdogConfig(enabled=False)
     vis_cfg = vision
@@ -535,10 +539,48 @@ def create_app(
             dog.run(manager), name="pycentauri-watchdog"
         )
         app.state.watchdog = dog
+
+        from pycentauri import selfupdate
+
+        async def printer_idle() -> bool | None:
+            try:
+                st = await asyncio.wait_for(manager.printer.status(), timeout=10)
+            except Exception:
+                return None
+            return st.print_status in selfupdate.IDLE_CODES
+
+        def request_restart() -> None:
+            app.state.restart_requested = True
+            stop = getattr(app.state, "request_exit", None)
+            if stop is not None:
+                stop()
+
+        updater = selfupdate.SelfUpdater(
+            await asyncio.to_thread(selfupdate.detect)
+            if self_update
+            else selfupdate.Install(None, reason="off"),
+            enabled=self_update,
+            interval_s=max(30.0, self_update_interval),
+            printer_idle=printer_idle,
+            request_restart=request_restart,
+        )
+        app.state.updater = updater
+        update_self_task: asyncio.Task[None] | None = None
+        if self_update:
+            if updater.install.kind is None:
+                log.warning("self-update not possible: %s", updater.install.reason)
+            else:
+                i = updater.install
+                log.info("self-update: watching github.com/%s/%s@%s", i.owner, i.repo, i.branch)
+                update_self_task = asyncio.create_task(updater.run(), name="pycentauri-self-update")
         await manager.start()
         try:
             yield
         finally:
+            if update_self_task is not None:
+                update_self_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await update_self_task
             if dog_task is not None:
                 dog_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -631,6 +673,12 @@ def create_app(
             media_type="image/jpeg",
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.get("/api/update", tags=["meta"])
+    async def update_info(request: Request) -> dict[str, Any]:
+        """The self-updater: where it updates from, the installed and newest commit."""
+        updater = getattr(request.app.state, "updater", None)
+        return updater.public() if updater is not None else {"enabled": False}
 
     @app.get("/api/watchdog", tags=["watchdog"])
     async def watchdog_info(request: Request) -> dict[str, Any]:
@@ -1285,6 +1333,8 @@ def run(
     vision: Any = None,
     obico: ObicoConfig | None = None,
     watchdog_settings: Path | None = None,
+    self_update: bool = False,
+    self_update_interval: float = 60.0,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -1311,18 +1361,24 @@ def run(
         vision=vision,
         obico=obico,
         watchdog_settings=watchdog_settings,
+        self_update=self_update,
+        self_update_interval=self_update_interval,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —
     # leaving a zombie process that still holds a printer connection
     # (observed twice: 2026-06-23 and 2026-07-05).
-    uvicorn.run(
-        app,
-        host=bind,
-        port=port,
-        log_level=log_level,
-        timeout_graceful_shutdown=5,
+    server = uvicorn.Server(
+        uvicorn.Config(app, host=bind, port=port, log_level=log_level, timeout_graceful_shutdown=5)
     )
+    app.state.request_exit = lambda: setattr(server, "should_exit", True)
+    server.run()
+    if getattr(app.state, "restart_requested", False):  # updated itself: start the new version
+        from pycentauri.selfupdate import restart_command
+
+        cmd = restart_command()
+        log.warning("restarting after the update: %s", " ".join(cmd))
+        os.execv(cmd[0], cmd)
 
 
 __all__ = ["JSONResponse", "PrinterManager", "create_app", "run"]

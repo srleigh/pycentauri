@@ -15,6 +15,15 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **Updates itself from GitHub** (`--auto-update`, on by default;
+  `--auto-update-interval`, default 60 s): polls the branch it was installed
+  from (git's ref listing, no API limit); when there's a newer commit and the
+  printer is idle (or unreachable for 10 minutes), installs it into the same
+  environment (pip installs from a GitHub URL: the commit's archive with the
+  same extras; git checkouts: `git pull --ff-only`), verifies the import, rolls
+  back if it fails, and restarts in place after a clean shutdown. `/api/update`
+  and the watchdog page show its state; containers and PyPI installs say why
+  they can't.
 - **Obico's spaghetti detector, built in** (`--obico/--no-obico`, on by
   default): pycentauri runs Obico's ONNX model itself with onnxruntime (about
   0.1 s a picture on a CPU); the model (~200 MB) is downloaded once from

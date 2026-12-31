@@ -310,6 +310,18 @@ To tune the camera check, `--vision-debug <folder>` saves every check (picture,
 overlay, numbers), and `centauri vision-check <gcode> <frame> <reference> --z
 <bed z> --head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs one on saved pictures.
 
+**Updates itself** (`--auto-update`, on by default): every minute
+(`--auto-update-interval`) the server asks GitHub for the newest commit on the
+branch it was installed from. When there is one and nothing is printing (or
+the printer has been unreachable for 10 minutes, e.g. switched off), it
+installs it into its own Python environment, checks that the new version
+imports (and puts the old one back if not), and restarts itself in place, with
+the same command line. It works when pycentauri was installed from GitHub with
+pip (`pip install "pycentauri[server] @ git+https://github.com/<owner>/pycentauri"`)
+or runs from a git checkout (`pip install -e .`); in a container, or installed
+from PyPI, it says why it can't (`/api/update`, the watchdog page). The check
+uses git's ref listing, not GitHub's API, so it isn't rate limited.
+
 The server holds a single long-lived connection to the printer
 (WebSocket for CC1, MQTT for CC2) with automatic reconnect and
 exponential backoff — it will never exhaust CC1's 5-connection limit.

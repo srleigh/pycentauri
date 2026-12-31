@@ -836,6 +836,26 @@ def cmd_server(
             ),
         ),
     ] = True,
+    auto_update: Annotated[
+        bool,
+        typer.Option(
+            "--auto-update/--no-auto-update",
+            envvar="PYCENTAURI_AUTO_UPDATE",
+            help=(
+                "Keep pycentauri up to date from the GitHub repository it was installed from: "
+                "checks every --auto-update-interval seconds, updates and restarts while "
+                "nothing is printing."
+            ),
+        ),
+    ] = True,
+    auto_update_interval: Annotated[
+        float,
+        typer.Option(
+            "--auto-update-interval",
+            envvar="PYCENTAURI_AUTO_UPDATE_INTERVAL",
+            help="Seconds between checks.",
+        ),
+    ] = 60.0,
     watchdog_settings: Annotated[
         str,
         typer.Option(
@@ -928,6 +948,8 @@ def cmd_server(
         vision=vision_cfg,
         obico=obico_cfg,
         watchdog_settings=Path(watchdog_settings).expanduser(),
+        self_update=auto_update,
+        self_update_interval=auto_update_interval,
     )
 
 

@@ -85,6 +85,13 @@
 
   <div class="row"><button id="save">Save</button> <span id="msg"></span></div>
 
+  <section id="sec-update">
+    <div class="head"><h2>pycentauri updates</h2></div>
+    <p class="note">pycentauri updates itself from GitHub while nothing is printing (switch off with
+       <code>--no-auto-update</code>).</p>
+    <div class="state" id="update-state"></div>
+  </section>
+
 <script>
 const $ = (s) => document.querySelector(s);
 let current = null;
@@ -123,6 +130,16 @@ function fill(d) {
     `Ready. This print: ${os.frames} snapshots checked, score ${(100 * os.score).toFixed(0)} % (warns at 33 %, pauses at 67 %).`);
 }
 
+async function loadUpdate() {
+  try {
+    const u = await (await fetch("../api/update")).json();
+    const short = (c) => c ? c.slice(0, 7) : "?";
+    $("#update-state").textContent = !u.enabled ? "Switched off." : !u.available ? "Not possible here: " + u.reason :
+      `From ${u.source}: installed ${short(u.installed)}, newest ${short(u.latest)}. ${u.state}` +
+      (u.last_error ? ` (${u.last_error})` : "");
+  } catch (e) { $("#update-state").textContent = ""; }
+}
+
 async function load() {
   try { fill(await (await fetch("../api/watchdog")).json()); }
   catch (e) { $("#msg").textContent = "Could not reach the server."; }
@@ -147,6 +164,8 @@ $("#save").onclick = async () => {
 };
 
 load();
+loadUpdate();
+setInterval(loadUpdate, 30000);
 setInterval(() => { if (!document.activeElement || document.activeElement === document.body) load(); }, 15000);
 </script>
 </body>
