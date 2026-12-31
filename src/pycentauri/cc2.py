@@ -596,6 +596,26 @@ class CC2Printer(Printer):
         result = await self._cc2_request(1029, {"power": 1 if on else 0})
         return self._wrap_result(1029, result)
 
+    async def home_axes(self) -> sdcp.ParsedMessage:
+        """Home all axes (method 1026, confirmed 2026-07-03). Requires enable_control."""
+        self._require_control("home_axes")
+        result = await self._cc2_request(1026, {}, timeout=120)
+        return self._wrap_result(1026, result)
+
+    async def move_axes(self, axis: str, step: float) -> sdcp.ParsedMessage:
+        """Move one axis by ``step`` mm, relative (method 1027; the axes must be homed,
+        else error_code 1003). Requires enable_control."""
+        self._require_control("move_axes")
+        ax = axis.upper()
+        if ax not in ("X", "Y", "Z"):
+            raise ValueError(f"axis must be X, Y or Z, not {axis!r}")
+        if not -260 <= float(step) <= 260:
+            raise ValueError(f"step {step} mm out of range")
+        result = await self._cc2_request(
+            1027, {"axis": ax, "step": round(float(step), 2)}, timeout=60
+        )
+        return self._wrap_result(1027, result)
+
     async def canvas_status(self) -> CanvasStatus:
         """Return the Canvas multi-filament system state (method 2005)."""
         result = await self._cc2_request(2005, {})

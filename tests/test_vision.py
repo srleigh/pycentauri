@@ -91,6 +91,18 @@ def _ideal(pts: Any) -> list[tuple[float, float]]:
     return [tuple(q) for q in p if not np.isnan(q).any()]
 
 
+_pm = np.random.default_rng(7)
+PLATE_MARKS = [
+    (
+        float(_pm.uniform(5, 251)),
+        float(_pm.uniform(5, 251)),
+        float(_pm.uniform(1.5, 5)),
+        int(_pm.choice([70, 85, 150, 170])),
+    )
+    for _ in range(90)
+]
+
+
 def scene(
     bed_z: float,
     part: float | None = None,
@@ -112,9 +124,13 @@ def scene(
     d.polygon(
         _ideal([[-6, -6, fz], [262, -6, fz], [262, 262, fz], [-6, 262, fz]]), fill=(118, 118, 124)
     )
-    for v in range(0, 257, 32):  # the plate's texture moves with it
-        d.line(_ideal([[v, 0, fz], [v, 256, fz]]), fill=(98, 98, 104), width=2)
-        d.line(_ideal([[0, v, fz], [256, v, fz]]), fill=(98, 98, 104), width=2)
+    for x, y, r, c in PLATE_MARKS:  # the plate's own marks (wear, a logo): they move with it
+        d.polygon(
+            _ideal(
+                [[x - r, y - r, fz], [x + r, y - r, fz], [x + r, y + r, fz], [x - r, y + r, fz]]
+            ),
+            fill=(c, c, c + 4),
+        )
     if spaghetti:
         r2 = np.random.default_rng(3)
         for _ in range(40):  # loops of filament, front left of the part
@@ -128,10 +144,12 @@ def scene(
         x0, x1, y0, y1 = PART
         box = [[x, y, z] for x in (x0, x1) for y in (y0, y1) for z in (fz, fz + part)]
         d.polygon(_convex_hull(np.array(_ideal(box))), fill=(235, 160, 30))
-    if head is not None:
+    if head is not None:  # the head's body, and the nozzle below it (its tip at the nozzle's plane)
         hx, hy = head
-        box = [[hx + dx, hy + dy, dz] for dx in (-28, 28) for dy in (-28, 28) for dz in (0, 70)]
+        box = [[hx + dx, hy + dy, dz] for dx in (-28, 28) for dy in (-28, 28) for dz in (8, 70)]
         d.polygon(_convex_hull(np.array(_ideal(box))), fill=(22, 22, 24))
+        tip = [[hx + dx, hy + dy, dz] for dx in (-3, 3) for dy in (-3, 3) for dz in (0, 8)]
+        d.polygon(_convex_hull(np.array(_ideal(tip))), fill=(150, 120, 60))
     # bend the ideal picture into the camera's
     ys, xs = np.mgrid[0:H, 0:W]
     q = np.c_[xs.ravel() + 0.5, ys.ravel() + 0.5]

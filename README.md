@@ -293,13 +293,18 @@ the *watchdog* link in the dashboard's top bar); nothing else to install or star
   Carbon lowers its bed as a print grows), plus a picture of the empty chamber
   from the calibration. The print head and its gantry are left out.
 
-  It needs a one-time camera calibration at `/ui/calibrate.html` (about ten
-  minutes): click the nozzle tip at 5-8 places, a mark on the plate (e.g. the
-  white dot at its back edge) with the bed at about Z 10, 100 and 200, and,
-  optionally, points along a few straight edges (rails, the plate's edge, a
-  lead screw) so the wide lens is right at the picture's edges. *Check* then
-  draws the bed's grid on a live picture. Keep the chamber light on during
-  prints: the check compares pictures.
+  It needs a one-time camera calibration, which pycentauri does itself: on
+  `/ui/calibrate.html` press *Calibrate automatically* (the bed empty, the
+  server started with `--enable-control`). It homes the printer, puts the head
+  at 9 places and finds the nozzle in each picture (the head is the only thing
+  that moved), then steps the bed down from Z 10 to 200 and follows spots on
+  the plate (its edges, marks, texture) from picture to picture; from those it
+  solves the camera and its wide lens, drops points that don't fit, and keeps a
+  picture of the empty chamber. About three minutes; *Check* then draws the
+  bed's grid on a live picture. The page still offers calibrating by hand
+  (clicking the nozzle, a mark on the plate at three bed heights and straight
+  edges) for printers it can't move. Keep the chamber light on during prints:
+  the check compares pictures.
 
 Each warning comes once per print. Pausing on a warning is a switch on the page
 and needs the server started with `--enable-control`. The page's settings are

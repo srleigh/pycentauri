@@ -555,3 +555,35 @@ async def test_timelapse_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         assert (await client.delete(f"/api/timelapse/{d.name}")).status_code == 200
         assert not d.exists()
     await server.stop()
+
+
+async def test_autocalibrate_needs_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pycentauri.vision import VisionConfig
+
+    server = _FakePrinter()
+    await server.start()
+    monkeypatch.setattr("pycentauri.client.WS_PORT", server.port)
+    for control in (False, True):
+        app = server_module.create_app(
+            "127.0.0.1",
+            mainboard_id=MAINBOARD,
+            enable_control=control,
+            vision=VisionConfig(calibration=tmp_path / "cal.json"),
+        )
+        async with app.router.lifespan_context(app), await _asgi_client(app) as client:
+            r = await client.get("/api/vision/autocalibrate")
+            assert r.json() == {"control": control, "state": "idle"}
+            r = await client.post("/api/vision/autocalibrate")
+            if not control:
+                assert r.status_code in (404, 405)
+            else:  # the fake printer can't home: it starts, then fails cleanly
+                assert r.status_code == 200
+                import asyncio
+
+                for _ in range(100):
+                    s = (await client.get("/api/vision/autocalibrate")).json()
+                    if s["state"] in ("failed", "done"):
+                        break
+                    await asyncio.sleep(0.05)
+                assert s["state"] == "failed" and s["error"]
+    await server.stop()

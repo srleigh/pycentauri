@@ -567,6 +567,18 @@ class Printer:
             mid,
         )
 
+    async def home_axes(self) -> sdcp.ParsedMessage:
+        """Home all axes. Not confirmed on the CC1's firmware: CC2 only for now."""
+        self._require_control("home_axes")
+        raise PrinterError("homing over the network is only supported on the Centauri Carbon 2")
+
+    async def move_axes(self, axis: str, step: float) -> sdcp.ParsedMessage:
+        """Move one axis by ``step`` mm (relative). CC2 only for now."""
+        self._require_control("move_axes")
+        raise PrinterError(
+            "moving axes over the network is only supported on the Centauri Carbon 2"
+        )
+
     # --- lifecycle -------------------------------------------------------------
 
     async def close(self) -> None:

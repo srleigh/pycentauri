@@ -15,6 +15,16 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **Automatic camera calibration** (`/ui/calibrate.html`, *Calibrate
+  automatically*; `POST`/`GET /api/vision/autocalibrate`, needs
+  `--enable-control`): homes the printer, photographs the head at 9 places
+  (nozzle found against the median of the pictures, second pass without the
+  heads), steps the bed down from Z 10 to 200 and tracks Harris corners on the
+  plate (patch matching; false corners where the plate's edge crosses the
+  background, unsteady tracks and tracks off the common vanishing point are
+  dropped), solves the camera and lens, refits without outliers, and keeps the
+  empty-chamber picture. The client gains `home_axes()` and `move_axes(axis,
+  step)` (CC2 methods 1026 and 1027). Manual calibration stays, folded away.
 - **`PYCENTAURI_DATA`**: one folder for all of pycentauri's files (`config`,
   `cache`, `data` in it), for containers: map it to the host.
 - **Self-update in containers** installed from a GitHub archive (e.g.

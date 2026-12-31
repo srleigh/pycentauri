@@ -884,6 +884,52 @@ def create_app(
                 "chamber_picture": chamber is not None,
             }
 
+        from pycentauri.autocal import AutoCalibrator
+
+        def _save_auto(cam: Any, rms: float, chamber: bytes, pos: tuple[float, ...]) -> None:
+            from pycentauri.vision import save_chamber
+
+            cam.save(vis_cfg.calibration, rms, method="automatic")
+            save_chamber(vis_cfg.calibration, chamber, pos)
+            dog = getattr(app.state, "watchdog", None)
+            if dog is not None and getattr(dog, "vision", None) is not None:
+                dog.vision.reload()
+
+        _auto: dict[str, Any] = {"cal": None, "task": None}
+
+        @app.get("/api/vision/autocalibrate", tags=["vision"])
+        async def autocalibrate_status() -> dict[str, Any]:
+            """Progress of the automatic calibration."""
+            cal = _auto["cal"]
+            base = {"control": enable_control}
+            if cal is None:
+                return base | {"state": "idle"}
+            p = cal.progress
+            return base | {
+                "state": p.state,
+                "step": p.step,
+                "done": p.done,
+                "total": p.total,
+                "error": p.error,
+                "result": p.result,
+            }
+
+        if enable_control:
+
+            @app.post("/api/vision/autocalibrate", tags=["vision"])
+            async def autocalibrate_start(
+                manager: PrinterManager = Depends(require_control),
+            ) -> dict[str, Any]:
+                """Calibrate the camera automatically: homes the printer, moves the head
+                and the bed and takes pictures (a few minutes). The bed must be empty."""
+                task = _auto["task"]
+                if task is not None and not task.done():
+                    raise HTTPException(status_code=409, detail="already calibrating")
+                cal = AutoCalibrator(lambda: manager.printer, save=_save_auto)
+                _auto["cal"] = cal
+                _auto["task"] = asyncio.create_task(cal.run(), name="pycentauri-autocal")
+                return await autocalibrate_status()
+
         @app.get("/api/vision/preview", tags=["vision"], response_class=Response)
         async def vision_preview(manager: PrinterManager = Depends(get_manager)) -> Response:
             """A fresh snapshot with the calibrated bed outline and grid drawn on it."""

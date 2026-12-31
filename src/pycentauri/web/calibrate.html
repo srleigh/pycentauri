@@ -22,13 +22,37 @@
     td, th { border-bottom: 1px solid #333; padding: 4px 6px; text-align: left; }
     button { padding: 6px 12px; }
     #result { font-weight: bold; }
-    #preview { width: 100%; margin-top: 10px; }
+    #preview { width: 100%; margin-top: 10px; border-radius: 6px; }
+    .auto { border: 1px solid #ffb34766; border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
+    .bar { height: 6px; background: #222; border-radius: 3px; overflow: hidden; margin: 8px 0 4px; }
+    .bar > div { height: 100%; width: 0; background: #ffb347; transition: width 0.3s; }
+    details { margin-top: 18px; border-top: 1px solid #333; padding-top: 10px; }
+    summary { cursor: pointer; opacity: 0.8; }
+    #auto { font-weight: 600; }
     .dim { opacity: 0.7; }
     select { background: #16181c; color: inherit; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font: inherit; }
   </style>
 </head>
 <body>
   <h1>Camera calibration for the print watchdog</h1>
+  <p>The watchdog compares the camera picture with the G-code, so it needs to know where the camera is and how
+     its lens bends the picture. pycentauri works that out itself: it homes the printer, moves the head to a few
+     places and the bed down in steps, and finds the nozzle and spots on the plate in the pictures. Takes about
+     three minutes, once (again only if the camera moves).</p>
+
+  <div class="auto">
+    <p><b>Before you start:</b> take everything off the bed, close the door. The printer will home and move.</p>
+    <div class="row">
+      <button id="auto">Calibrate automatically</button>
+      <span id="auto-state" class="dim"></span>
+    </div>
+    <div class="bar" id="auto-bar" hidden><div></div></div>
+    <div id="auto-step" class="dim"></div>
+  </div>
+  <img id="preview" alt="" hidden>
+
+  <details id="manual">
+    <summary>Calibrate by hand instead</summary>
   <p>The watchdog compares the camera picture with the G-code, so it needs to know where the camera is and
      how its wide lens bends the picture. On the Centauri Carbon the nozzle always stays at one height and
      the <b>bed</b> moves down as a print grows, so it learns from three kinds of clicks. Takes about ten minutes, once.</p>
@@ -73,8 +97,8 @@
     <button id="check">Check</button>
     <span id="result"></span>
   </div>
-  <img id="preview" alt="" hidden>
   <div id="captures"></div>
+  </details>
 
 <script>
 const points = [];      // {kind, name, x, y, z, u, v, cap}
@@ -178,6 +202,45 @@ $("check").onclick = () => {
   img.src = "../api/vision/preview?t=" + Date.now();
 };
 
+async function autoStatus() {
+  let j;
+  try { j = await (await fetch("../api/vision/autocalibrate")).json(); } catch (e) { return; }
+  const bar = $("auto-bar");
+  if (!j.control) {
+    $("auto").disabled = true;
+    $("auto-state").textContent = "The server needs --enable-control to move the printer: start it with that, or calibrate by hand below.";
+    return;
+  }
+  if (j.state === "running") {
+    $("auto").disabled = true;
+    bar.hidden = false;
+    bar.firstElementChild.style.width = (j.total ? 100 * j.done / j.total : 0) + "%";
+    $("auto-step").textContent = `${j.step || "starting"}...`;
+    setTimeout(autoStatus, 2000);
+  } else {
+    $("auto").disabled = false;
+    if (j.state === "done") {
+      bar.hidden = false;
+      bar.firstElementChild.style.width = "100%";
+      $("auto-step").textContent = `Done: ${j.result.rms_px.toFixed(1)} px RMS from ${j.result.points} points. ` +
+        "The green grid below should sit on the plate.";
+      $("check").click();
+      info();
+    } else if (j.state === "failed") {
+      $("auto-step").textContent = "It didn't work: " + j.error;
+    }
+  }
+}
+
+$("auto").onclick = async () => {
+  if (!confirm("The printer will home and move its head and bed. Is the bed empty?")) return;
+  $("auto").disabled = true;
+  const r = await fetch("../api/vision/autocalibrate", { method: "POST" });
+  if (!r.ok) { $("auto-step").textContent = "Couldn't start: " + ((await r.json()).detail || r.status); $("auto").disabled = false; return; }
+  autoStatus();
+};
+
+autoStatus();
 info();
 </script>
 </body>
