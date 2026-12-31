@@ -310,6 +310,17 @@ To tune the camera check, `--vision-debug <folder>` saves every check (picture,
 overlay, numbers), and `centauri vision-check <gcode> <frame> <reference> --z
 <bed z> --head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs one on saved pictures.
 
+**Timelapse** (`--timelapse`, on by default): a picture at every percent of
+every print (about 101, plus one of the finished part), scaled to 960 px, about
+4 MB a print, kept in `~/.local/share/pycentauri/timelapse` (`--timelapse-dir`;
+the newest 50 prints, `--timelapse-keep`). The timelapse page (`/ui/timelapse.html`,
+the *timelapse* link in the dashboard) opens the newest print and loads all its
+pictures into the browser at once, a bar showing how far it has got (every 10th
+picture first, so rough scrubbing works early); then the slider scrubs through
+them without waiting, and *Play* or the arrow keys step through. A print still
+running picks up its new pictures as they come. `/api/timelapse` lists them;
+`DELETE /api/timelapse/<id>` (with `--enable-control`) removes one.
+
 **Updates itself** (`--auto-update`, on by default): every minute
 (`--auto-update-interval`) the server asks GitHub for the newest commit on the
 branch it was installed from. When there is one and nothing is printing (or

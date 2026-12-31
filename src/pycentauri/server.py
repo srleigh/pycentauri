@@ -60,6 +60,7 @@ from pycentauri.discovery import DiscoveredPrinter
 from pycentauri.discovery import discover as lan_discover
 from pycentauri.notify import NotifyConfig, PrintNotifier, ntfy_sender
 from pycentauri.obico import ObicoConfig, ObicoMonitor
+from pycentauri.timelapse import TimelapseConfig, TimelapseRecorder, valid_id
 from pycentauri.watchdog import PrintWatchdog, WatchdogConfig
 from pycentauri.watchdog_settings import WatchdogSettings
 
@@ -443,6 +444,7 @@ def create_app(
     watchdog_settings: Path | None = None,
     self_update: bool = False,
     self_update_interval: float = 60.0,
+    timelapse: TimelapseConfig | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -461,8 +463,10 @@ def create_app(
     changed while running (``/api/watchdog``, ``/ui/watchdog.html``) and are saved
     to ``watchdog_settings``; ``None`` for a detector starts it switched off.
     ``self_update`` keeps pycentauri up to date from GitHub while nothing prints
-    (see :mod:`pycentauri.selfupdate`; ``/api/update``).
+    (see :mod:`pycentauri.selfupdate`; ``/api/update``). ``timelapse`` keeps a
+    picture per percent of every print (``/api/timelapse``, ``/ui/timelapse.html``).
     """
+    tl_cfg = timelapse if timelapse is not None else TimelapseConfig(enabled=False)
     wd_cfg = watchdog if watchdog is not None else WatchdogConfig(enabled=False)
     vis_cfg = vision
     if vis_cfg is None:
@@ -539,6 +543,11 @@ def create_app(
             dog.run(manager), name="pycentauri-watchdog"
         )
         app.state.watchdog = dog
+        recorder = TimelapseRecorder(tl_cfg, snapshot=take_snapshot)
+        app.state.timelapse = recorder
+        tl_task: asyncio.Task[None] | None = None
+        if tl_cfg.enabled:
+            tl_task = asyncio.create_task(recorder.run(manager), name="pycentauri-timelapse")
 
         from pycentauri import selfupdate
 
@@ -577,6 +586,10 @@ def create_app(
         try:
             yield
         finally:
+            if tl_task is not None:
+                tl_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await tl_task
             if update_self_task is not None:
                 update_self_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -672,6 +685,39 @@ def create_app(
             content=jpeg,
             media_type="image/jpeg",
             headers={"Cache-Control": "no-store"},
+        )
+
+    def _recorder(request: Request) -> TimelapseRecorder:
+        rec = getattr(request.app.state, "timelapse", None)
+        if rec is None:
+            raise HTTPException(status_code=503, detail="timelapse not running")
+        return rec  # type: ignore[no-any-return]
+
+    @app.get("/api/timelapse", tags=["timelapse"])
+    async def timelapse_list(request: Request) -> dict[str, Any]:
+        """Prints with a timelapse, newest first."""
+        rec = _recorder(request)
+        return {"enabled": rec.config.enabled, "prints": await asyncio.to_thread(rec.list)}
+
+    @app.get("/api/timelapse/{tid}", tags=["timelapse"])
+    async def timelapse_meta(tid: str, request: Request) -> dict[str, Any]:
+        """One print's timelapse: its frames (``n``, percent, layer, time)."""
+        m = _recorder(request).meta(tid)
+        if m is None:
+            raise HTTPException(status_code=404, detail="no such timelapse")
+        return m
+
+    @app.get("/api/timelapse/{tid}/{n}.jpg", tags=["timelapse"], response_class=Response)
+    async def timelapse_frame(tid: str, n: int, request: Request) -> Response:
+        p = _recorder(request).frame_path(tid, n)
+        if p is None:
+            raise HTTPException(status_code=404, detail="no such frame")
+        return Response(
+            p.read_bytes(),
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "private, max-age=31536000, immutable"
+            },  # frames never change
         )
 
     @app.get("/api/update", tags=["meta"])
@@ -1276,6 +1322,14 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(err)) from err
         return {"ok": True, "response": result.inner}
 
+    @app.delete("/api/timelapse/{tid}", tags=["control"])
+    async def timelapse_delete(
+        tid: str, request: Request, manager: PrinterManager = Depends(require_control)
+    ) -> dict[str, Any]:
+        if not valid_id(tid) or not _recorder(request).delete(tid):
+            raise HTTPException(status_code=404, detail="no such timelapse (or still recording)")
+        return {"ok": True}
+
     @app.post("/light", tags=["control"])
     async def set_light(
         body: LightBody, manager: PrinterManager = Depends(require_control)
@@ -1335,6 +1389,7 @@ def run(
     watchdog_settings: Path | None = None,
     self_update: bool = False,
     self_update_interval: float = 60.0,
+    timelapse: TimelapseConfig | None = None,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -1363,6 +1418,7 @@ def run(
         watchdog_settings=watchdog_settings,
         self_update=self_update,
         self_update_interval=self_update_interval,
+        timelapse=timelapse,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —

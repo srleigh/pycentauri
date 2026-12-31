@@ -836,6 +836,28 @@ def cmd_server(
             ),
         ),
     ] = True,
+    timelapse: Annotated[
+        bool,
+        typer.Option(
+            "--timelapse/--no-timelapse",
+            envvar="PYCENTAURI_TIMELAPSE",
+            help="Keep a coarse timelapse of every print (a picture per percent); see /ui/timelapse.html.",
+        ),
+    ] = True,
+    timelapse_dir: Annotated[
+        str,
+        typer.Option(
+            "--timelapse-dir", envvar="PYCENTAURI_TIMELAPSE_DIR", help="Where timelapses are kept."
+        ),
+    ] = "~/.local/share/pycentauri/timelapse",
+    timelapse_keep: Annotated[
+        int,
+        typer.Option(
+            "--timelapse-keep",
+            envvar="PYCENTAURI_TIMELAPSE_KEEP",
+            help="Prints kept; older are deleted.",
+        ),
+    ] = 50,
     auto_update: Annotated[
         bool,
         typer.Option(
@@ -892,6 +914,7 @@ def cmd_server(
         )
 
     from pycentauri.obico import ObicoConfig
+    from pycentauri.timelapse import TimelapseConfig
     from pycentauri.watchdog import WatchdogConfig
 
     if watchdog_pause and not enable_control:
@@ -950,6 +973,9 @@ def cmd_server(
         watchdog_settings=Path(watchdog_settings).expanduser(),
         self_update=auto_update,
         self_update_interval=auto_update_interval,
+        timelapse=TimelapseConfig(
+            root=Path(timelapse_dir).expanduser(), enabled=timelapse, keep=max(1, timelapse_keep)
+        ),
     )
 
 

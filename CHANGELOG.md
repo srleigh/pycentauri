@@ -15,6 +15,13 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **Timelapse of every print** (`--timelapse`, on by default; `--timelapse-dir`,
+  `--timelapse-keep`): a snapshot at each new whole percent and one at the end,
+  scaled to 960 px, with the percent, layer and time. `/ui/timelapse.html`
+  preloads a print's pictures into the browser (blob URLs, every 10th first)
+  with a loading bar, then scrubs and plays them from memory; `/api/timelapse`,
+  `/api/timelapse/<id>`, `/api/timelapse/<id>/<n>.jpg` (cached as immutable),
+  `DELETE /api/timelapse/<id>` (control).
 - **Updates itself from GitHub** (`--auto-update`, on by default;
   `--auto-update-interval`, default 60 s): polls the branch it was installed
   from (git's ref listing, no API limit); when there's a newer commit and the

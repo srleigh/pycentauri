@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pycentauri - timelapse</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { padding: 16px; max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 4px 0 10px; display: flex; justify-content: space-between; align-items: baseline; }
+    h1 a { font-size: 13px; font-weight: normal; }
+    a { color: #7fb4ff; }
+    .layout { display: grid; grid-template-columns: 1fr 260px; gap: 14px; }
+    @media (max-width: 800px) { .layout { grid-template-columns: 1fr; } }
+    .stage { position: relative; background: #000; border: 1px solid #333; border-radius: 6px; overflow: hidden;
+             aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
+    .stage img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .stage .empty { color: #888; font-size: 14px; position: absolute; }
+    .bar { height: 6px; background: #222; border-radius: 3px; overflow: hidden; margin: 10px 0 4px; }
+    .bar > div { height: 100%; width: 0; background: #ffb347; transition: width 0.15s; }
+    .bar.done > div { background: #50e3a4; }
+    .loadtxt { font-size: 12px; opacity: 0.7; min-height: 16px; }
+    .controls { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+    .controls input[type=range] { flex: 1; accent-color: #ffb347; }
+    button, select { background: #16181c; color: inherit; border: 1px solid #444; border-radius: 4px; padding: 5px 10px; font: inherit; }
+    button { cursor: pointer; min-width: 64px; }
+    .info { font-size: 14px; margin-top: 8px; display: flex; gap: 16px; flex-wrap: wrap; }
+    .info b { color: #ffb347; }
+    .list { display: flex; flex-direction: column; gap: 8px; max-height: 80vh; overflow-y: auto; }
+    .item { display: flex; gap: 8px; border: 1px solid #333; border-radius: 6px; padding: 6px; cursor: pointer; align-items: center; }
+    .item:hover { border-color: #666; }
+    .item.sel { border-color: #ffb347; }
+    .item img { width: 72px; height: 41px; object-fit: cover; border-radius: 3px; background: #111; flex: none; }
+    .item .t { font-size: 12px; line-height: 1.35; overflow: hidden; }
+    .item .t div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+    .dim { opacity: 0.65; }
+    .rec { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <h1>Timelapse <a href="./">dashboard</a></h1>
+  <div class="layout">
+    <div>
+      <div class="stage"><img id="view" alt=""><span class="empty" id="empty">No timelapse yet: one is kept for every print.</span></div>
+      <div class="bar" id="bar"><div></div></div>
+      <div class="loadtxt" id="loadtxt"></div>
+      <div class="controls">
+        <button id="play">Play</button>
+        <input type="range" id="scrub" min="0" max="0" value="0" step="1">
+        <select id="speed" title="Playback speed">
+          <option value="250">slow</option><option value="100" selected>normal</option><option value="40">fast</option>
+        </select>
+      </div>
+      <div class="info" id="info"></div>
+    </div>
+    <div class="list" id="list"></div>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let current = null;      // the open print's meta
+let urls = [];           // frame n -> object URL once loaded
+let loaded = 0;
+let loadToken = 0;       // bumped when another print is opened, to stop the old loads
+let playing = null;
+
+const fmtTime = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+const frameUrl = (id, n) => `../api/timelapse/${encodeURIComponent(id)}/${n}.jpg`;
+
+async function loadList(openNewest) {
+  let d;
+  try { d = await (await fetch("../api/timelapse")).json(); } catch (e) { return; }
+  const list = $("list");
+  list.innerHTML = "";
+  if (!d.prints || !d.prints.length) {
+    list.innerHTML = `<div class="dim">${d.enabled === false ? "Timelapse is switched off on the server." : "No prints recorded yet."}</div>`;
+    return;
+  }
+  for (const p of d.prints) {
+    const el = document.createElement("div");
+    el.className = "item" + (current && current.id === p.id ? " sel" : "");
+    el.dataset.id = p.id;
+    const thumb = p.frames ? `<img loading="lazy" src="${frameUrl(p.id, p.frames - 1)}" alt="">` : `<img alt="">`;
+    const state = p.recording ? `<span class="rec">recording</span>` : (p.result || "");
+    el.innerHTML = `${thumb}<div class="t"><div title="${p.file}">${p.file}</div>` +
+      `<div class="dim">${fmtTime(p.started)} · ${p.frames} pictures</div><div class="dim">${state}</div></div>`;
+    el.onclick = () => open(p.id);
+    list.appendChild(el);
+  }
+  if (openNewest && !current) open(d.prints[0].id);
+}
+
+// every 10th picture first, then every 5th, then the rest: rough scrubbing works early
+function loadOrder(n, from) {
+  const order = [], seen = new Set();
+  for (const step of [10, 5, 1]) {
+    for (let i = from; i < n; i++) if ((i % step === 0 || i === n - 1) && !seen.has(i)) { seen.add(i); order.push(i); }
+  }
+  return order;
+}
+
+function updateBar() {
+  const n = current ? current.frames.length : 0;
+  const pct = n ? (100 * loaded / n) : 0;
+  $("bar").firstElementChild.style.width = pct + "%";
+  $("bar").classList.toggle("done", n > 0 && loaded >= n);
+  $("loadtxt").textContent = !n ? "" : loaded >= n ? `All ${n} pictures loaded` : `Loading pictures: ${loaded} of ${n}`;
+}
+
+async function preload(from) {
+  const token = loadToken;
+  const meta = current;
+  const queue = loadOrder(meta.frames.length, from);
+  const worker = async () => {
+    while (queue.length && token === loadToken) {
+      const n = queue.shift();
+      if (urls[n]) continue;
+      try {
+        const r = await fetch(frameUrl(meta.id, n));
+        if (!r.ok) continue;
+        const blob = await r.blob();
+        if (token !== loadToken) return;
+        const u = URL.createObjectURL(blob);
+        await new Promise((ok) => { const im = new Image(); im.onload = im.onerror = ok; im.src = u; });  // decoded now, not when shown
+        urls[n] = u;
+        loaded++;
+        updateBar();
+        if (+$("scrub").value === n || !$("view").src) show(+$("scrub").value);
+      } catch (e) { /* a later round picks it up */ }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+}
+
+function nearestLoaded(i) {
+  for (let d = 0; d < urls.length + 1; d++) {
+    if (urls[i - d]) return i - d;
+    if (urls[i + d]) return i + d;
+  }
+  return -1;
+}
+
+function show(i) {
+  if (!current || !current.frames.length) return;
+  const j = nearestLoaded(i);
+  if (j >= 0) $("view").src = urls[j];
+  const f = current.frames[i];
+  const parts = [`<span><b>${f.pct} %</b></span>`];
+  if (f.layer != null) parts.push(`<span>layer ${f.layer}</span>`);
+  parts.push(`<span class="dim">${fmtTime(f.t)}</span>`);
+  parts.push(`<span class="dim">${current.file}${current.recording ? ' · <span class="rec">recording</span>' : current.result ? " · " + current.result : ""}</span>`);
+  $("info").innerHTML = parts.join("");
+}
+
+async function open(id) {
+  stop();
+  loadToken++;
+  urls.forEach((u) => u && URL.revokeObjectURL(u));
+  urls = []; loaded = 0;
+  document.querySelectorAll(".item").forEach((el) => el.classList.toggle("sel", el.dataset.id === id));
+  try { current = await (await fetch("../api/timelapse/" + encodeURIComponent(id))).json(); } catch (e) { return; }
+  const n = current.frames.length;
+  $("empty").textContent = n ? "" : "No pictures yet: the first comes at 1 %.";
+  $("view").removeAttribute("src");
+  $("scrub").max = Math.max(0, n - 1);
+  $("scrub").value = Math.max(0, n - 1);   // start at the end: the finished part
+  updateBar();
+  show(n - 1);
+  preload(0);
+}
+
+// a print still recording: pick up its new pictures
+async function refresh() {
+  if (!current || !current.recording) return;
+  const token = loadToken;
+  let m;
+  try { m = await (await fetch("../api/timelapse/" + encodeURIComponent(current.id))).json(); } catch (e) { return; }
+  if (token !== loadToken) return;
+  const before = current.frames.length;
+  const atEnd = +$("scrub").value >= before - 1;
+  current = m;
+  $("scrub").max = Math.max(0, m.frames.length - 1);
+  if (atEnd) $("scrub").value = m.frames.length - 1;
+  updateBar();
+  if (m.frames.length > before) preload(before);
+  if (!m.recording) loadList(false);
+}
+
+function stop() { if (playing) { clearInterval(playing); playing = null; } $("play").textContent = "Play"; }
+
+$("play").onclick = () => {
+  if (playing) return stop();
+  if (!current || !current.frames.length) return;
+  if (+$("scrub").value >= current.frames.length - 1) $("scrub").value = 0;
+  $("play").textContent = "Pause";
+  playing = setInterval(() => {
+    const i = +$("scrub").value + 1;
+    if (i >= current.frames.length) return stop();
+    $("scrub").value = i;
+    show(i);
+  }, +$("speed").value);
+};
+$("speed").onchange = () => { if (playing) { stop(); $("play").click(); } };
+$("scrub").oninput = () => { stop(); show(+$("scrub").value); };
+document.addEventListener("keydown", (e) => {
+  if (!current || e.target.tagName === "SELECT") return;
+  const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+  if (step) {
+    stop();
+    $("scrub").value = Math.min(Math.max(+$("scrub").value + step, 0), current.frames.length - 1);
+    show(+$("scrub").value);
+    e.preventDefault();
+  } else if (e.key === " ") { $("play").click(); e.preventDefault(); }
+});
+
+loadList(true);
+setInterval(refresh, 20000);
+setInterval(() => loadList(false), 60000);
+</script>
+</body>
+</html>

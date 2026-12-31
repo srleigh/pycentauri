@@ -513,3 +513,45 @@ async def test_watchdog_settings_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_
         r = await client.get("/ui/watchdog.html")
         assert r.status_code == 200 and "Print watchdog" in r.text
     await server.stop()
+
+
+async def test_timelapse_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import json as _json
+
+    from pycentauri.timelapse import TimelapseConfig
+
+    d = tmp_path / "20261231-101500-box"
+    d.mkdir()
+    (d / "000.jpg").write_bytes(b"jpeg0")
+    meta = {
+        "id": d.name,
+        "file": "box.gcode",
+        "started": 1.0,
+        "ended": 2.0,
+        "result": "completed",
+        "frames": [{"n": 0, "pct": 0, "layer": 1, "t": 1.0}],
+    }
+    (d / "meta.json").write_text(_json.dumps(meta))
+    server = _FakePrinter()
+    await server.start()
+    monkeypatch.setattr("pycentauri.client.WS_PORT", server.port)
+    app = server_module.create_app(
+        "127.0.0.1",
+        mainboard_id=MAINBOARD,
+        enable_control=True,
+        timelapse=TimelapseConfig(root=tmp_path),
+    )
+    async with app.router.lifespan_context(app), await _asgi_client(app) as client:
+        r = await client.get("/api/timelapse")
+        assert r.status_code == 200 and r.json()["prints"][0]["frames"] == 1
+        r = await client.get(f"/api/timelapse/{d.name}")
+        assert r.json()["file"] == "box.gcode"
+        r = await client.get(f"/api/timelapse/{d.name}/0.jpg")
+        assert r.content == b"jpeg0" and "immutable" in r.headers["cache-control"]
+        assert (await client.get(f"/api/timelapse/{d.name}/5.jpg")).status_code == 404
+        assert (await client.get("/api/timelapse/..%2Fx")).status_code == 404
+        r = await client.get("/ui/timelapse.html")
+        assert r.status_code == 200 and "Loading pictures" in r.text
+        assert (await client.delete(f"/api/timelapse/{d.name}")).status_code == 200
+        assert not d.exists()
+    await server.stop()
