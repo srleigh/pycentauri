@@ -294,8 +294,7 @@ the *watchdog* link in the dashboard's top bar); nothing else to install or star
   from the calibration. The print head and its gantry are left out.
 
   It needs a one-time camera calibration, which pycentauri does itself: on
-  `/ui/calibrate.html` press *Calibrate automatically* (the bed empty, the
-  server started with `--enable-control`). It homes the printer, puts the head
+  `/ui/calibrate.html` press *Calibrate automatically* (the bed empty). It homes the printer, puts the head
   at 9 places and finds the nozzle in each picture (the head is the only thing
   that moved), then steps the bed down from Z 10 to 200 and follows spots on
   the plate (its edges, marks, texture) from picture to picture; from those it

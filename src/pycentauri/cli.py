@@ -729,7 +729,17 @@ def cmd_server(
         "127.0.0.1", "--bind", help="Interface to bind. Use 0.0.0.0 to expose on LAN."
     ),
     port: int = typer.Option(8787, "--port", "-p"),
-    enable_control: ControlOpt = False,
+    enable_control: Annotated[
+        bool,
+        typer.Option(
+            "--enable-control/--no-enable-control",
+            envvar="PYCENTAURI_ENABLE_CONTROL",
+            help=(
+                "Allow the server to control the printer (pause, start, move, calibrate). "
+                "On by default for the server; --no-enable-control for a read-only one."
+            ),
+        ),
+    ] = True,
     log_level: str = typer.Option("info", "--log-level"),
     rtsp: bool = typer.Option(
         False,

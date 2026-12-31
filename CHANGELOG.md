@@ -15,6 +15,8 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **`centauri server` controls the printer by default** (`--no-enable-control`
+  for a read-only server); the one-off CLI commands still need `--enable-control`.
 - **Automatic camera calibration** (`/ui/calibrate.html`, *Calibrate
   automatically*; `POST`/`GET /api/vision/autocalibrate`, needs
   `--enable-control`): homes the printer, photographs the head at 9 places
