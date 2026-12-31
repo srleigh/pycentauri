@@ -44,6 +44,7 @@ RECENT_LAYERS = 10  # layer times the "typical layer" is taken from
 
 @dataclass
 class WatchdogConfig:
+    enabled: bool = True  # the status checks (the camera detectors have their own switches)
     stall_min: float = 20.0
     stall_factor: float = 4.0
     nozzle_tolerance_c: float = 15.0
@@ -117,6 +118,7 @@ class PrintWatchdog:
         self._bed = _Heater(self.config.bed_tolerance_c)
         self._tasks: set[asyncio.Task[None]] = set()
         self.vision: Any = None  # a pycentauri.vision.VisionMonitor, fed the same status updates
+        self.obico: Any = None  # a pycentauri.obico.ObicoMonitor, likewise
 
     # ------------------------------------------------------------------ status
     def observe(self, st: Any) -> None:
@@ -124,11 +126,12 @@ class PrintWatchdog:
         code = getattr(st, "print_status", None)
         if code is None:
             return
-        if self.vision is not None:
-            try:
-                self.vision.observe(st)
-            except Exception as err:  # the camera check must never stop the watchdog
-                log.debug("vision observe failed: %r", err)
+        for det in (self.vision, self.obico):
+            if det is not None:
+                try:
+                    det.observe(st)
+                except Exception as err:  # a camera detector must never stop the watchdog
+                    log.debug("detector observe failed: %r", err)
         t = self._now()
         dt = 0.0 if self._last_t is None else max(0.0, t - self._last_t)
         self._last_t = t
@@ -143,6 +146,8 @@ class PrintWatchdog:
             self._nozzle = _Heater(self.config.nozzle_tolerance_c)
             self._bed = _Heater(self.config.bed_tolerance_c)
         job = self._job
+        if not self.config.enabled:  # the status checks are switched off
+            return
         printing = code == PrintStatus.PRINTING
 
         # progress: time on the current layer, counted only while printing
@@ -214,20 +219,37 @@ class PrintWatchdog:
     # ------------------------------------------------------------------ alarms
     def vision_alarm(self, kind: str, title: str, body: str, picture: bytes | None) -> None:
         """An alarm from the camera check (once per print and kind), with its overlay picture."""
+        self.detector_alarm(kind, title, body, picture, True)
+
+    def detector_alarm(
+        self, kind: str, title: str, body: str, picture: bytes | None, may_pause: bool
+    ) -> None:
+        """An alarm from a camera detector, once per print and kind. ``may_pause``: whether
+        it may pause the print (Obico's first warning only warns)."""
         if self._job is not None and kind not in self._job.alarmed:
-            self._alarm(self._job, kind, title, body, picture)
+            self._alarm(self._job, kind, title, body, picture, may_pause)
 
     def _alarm(
-        self, job: _Job, kind: str, title: str, body: str, picture: bytes | None = None
+        self,
+        job: _Job,
+        kind: str,
+        title: str,
+        body: str,
+        picture: bytes | None = None,
+        may_pause: bool = True,
     ) -> None:
         job.alarmed.add(kind)
         log.warning("watchdog: %s: %s", title, body)
-        task = asyncio.create_task(self._raise(title, body, picture), name="pycentauri-watchdog")
+        task = asyncio.create_task(
+            self._raise(title, body, picture, may_pause), name="pycentauri-watchdog"
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _raise(self, title: str, body: str, picture: bytes | None = None) -> None:
-        if self.config.pause and self._pause is not None:
+    async def _raise(
+        self, title: str, body: str, picture: bytes | None = None, may_pause: bool = True
+    ) -> None:
+        if may_pause and self.config.pause and self._pause is not None:
             try:
                 await self._pause()
                 body += " The print has been paused."

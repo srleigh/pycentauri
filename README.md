@@ -305,10 +305,54 @@ To tune it, `--vision-debug <folder>` saves every check (picture, overlay,
 numbers), and `centauri vision-check <gcode> <frame> <reference> --z <mm>
 --head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs a check on saved pictures.
 
+**Obico's spaghetti detector** (`--obico-url`): [Obico](https://www.obico.io)
+(formerly The Spaghetti Detective) trained a neural network that recognises
+failed-print spaghetti in webcam pictures. Its detector is a separate service
+from the open-source [obico-server](https://github.com/TheSpaghettiDetective/obico-server)
+(AGPL-3.0) that you run yourself, e.g. on a home server with Docker (amd64 or
+arm64; it downloads about 400 MB of model weights when built):
+
+```sh
+git clone -b release https://github.com/TheSpaghettiDetective/obico-server
+cd obico-server/ml_api
+docker build -t obico-ml-api .
+docker run -d --restart unless-stopped -p 3333:3333 obico-ml-api
+```
+
+pycentauri then sends it a snapshot every `--obico-interval` seconds (default
+10) while printing, and decides as Obico's own server does: the detections'
+confidence is smoothed over time and compared with the printer's long-term
+baseline, so one odd picture or a part that always "looks like" spaghetti
+doesn't trip it, and the first 30 pictures of each print never alarm. It warns
+at one level and, 1.75 times above that, can pause (with `--watchdog-pause`).
+`--obico-sensitivity` is Obico's setting: 0.8 low, 1.0 medium, 1.2 high. The
+detector fetches each snapshot from pycentauri (a random address valid for two
+minutes), so pycentauri must listen on the network (`--bind 0.0.0.0`) and
+`--obico-image-base` must be its address as the detector sees it (default:
+this computer's LAN address and `--port`). If the detector was started with an
+`ML_API_TOKEN`, pass it as `--obico-token`.
+
+The detectors complement each other: Obico's knows what spaghetti looks like;
+the camera check knows where your part should be, so it also notices a part
+that came off the bed before any spaghetti forms.
+
+**Switching detectors and tuning** (`/ui/watchdog.html`, linked as *watchdog*
+in the dashboard's top bar): each detector (printer status, camera vs. G-code,
+Obico) has an on/off switch and its main settings: the stall time, the
+temperature tolerances, how much of the part may be missing or how much new
+material may appear, how many bad checks in a row, how often to check, Obico's
+addresses and sensitivity, and whether a warning also pauses the print. Changes
+apply at once and are saved to `--watchdog-settings` (default
+`~/.config/pycentauri/watchdog.json`, readable only by you since it can hold the
+Obico token), which overrides the command-line options from then on: delete it
+to go back to them. The same is available as `GET`/`PUT /api/watchdog`. Pausing
+needs the server started with `--enable-control`; the page can't grant that.
+
 ```sh
 centauri server --host 192.168.1.189 --access-code Ab3dEf --enable-control \
                 --notify-ntfy https://ntfy.sh/<secret-topic> \
-                --watchdog --watchdog-pause --vision --vision-debug ~/watchdog-pictures
+                --watchdog --watchdog-pause --vision --vision-debug ~/watchdog-pictures \
+                --bind 0.0.0.0 --obico-url http://192.168.1.20:3333
 ```
 
 The server holds a single long-lived connection to the printer

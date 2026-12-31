@@ -59,7 +59,9 @@ from pycentauri.connect import connect_auto
 from pycentauri.discovery import DiscoveredPrinter
 from pycentauri.discovery import discover as lan_discover
 from pycentauri.notify import NotifyConfig, PrintNotifier, ntfy_sender
+from pycentauri.obico import FrameStore, ObicoConfig, ObicoMonitor
 from pycentauri.watchdog import PrintWatchdog, WatchdogConfig
+from pycentauri.watchdog_settings import WatchdogSettings
 
 log = logging.getLogger(__name__)
 
@@ -431,6 +433,8 @@ def create_app(
     notify: NotifyConfig | None = None,
     watchdog: WatchdogConfig | None = None,
     vision: Any = None,
+    obico: ObicoConfig | None = None,
+    watchdog_settings: Path | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -444,8 +448,29 @@ def create_app(
     logs, if none is set); with ``watchdog.pause`` it also pauses the print.
     ``vision`` (a :class:`pycentauri.vision.VisionConfig`) adds the camera check
     against the G-code to the watchdog, and the ``/api/vision/*`` endpoints and
-    the calibration page (``/ui/calibrate.html``).
+    the calibration page (``/ui/calibrate.html``). ``obico`` sends snapshots to
+    Obico's spaghetti detector. The three detectors' switches and tuning can be
+    changed while running (``/api/watchdog``, ``/ui/watchdog.html``) and are saved
+    to ``watchdog_settings``; ``None`` for a detector starts it switched off.
     """
+    wd_cfg = watchdog if watchdog is not None else WatchdogConfig(enabled=False)
+    vis_cfg = vision
+    if vis_cfg is None:
+        try:
+            from pycentauri.vision import VisionConfig
+
+            vis_cfg = VisionConfig(
+                calibration=Path("~/.config/pycentauri/vision-calibration.json").expanduser(),
+                enabled=False,
+            )
+        except ImportError:  # numpy / Pillow not installed: no camera check
+            vis_cfg = None
+    ob_cfg = obico if obico is not None else ObicoConfig(enabled=False)
+    settings = WatchdogSettings(
+        wd_cfg, ob_cfg, vis_cfg, path=watchdog_settings, control=enable_control
+    )
+    settings.load()
+    frames = FrameStore()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -473,41 +498,42 @@ def create_app(
                 max_wait_s=notify.max_wait_s,
             )
             notify_task = asyncio.create_task(notifier.run(manager), name="pycentauri-notifier")
-        dog: PrintWatchdog | None = None
-        dog_task: asyncio.Task[None] | None = None
-        if watchdog is not None:
+        # the watchdog always runs; its detectors follow their switches (settings)
 
-            async def log_only(msg: Any) -> None:
-                log.warning("watchdog (no ntfy topic set): %s: %s", msg.title, msg.body)
+        async def log_only(msg: Any) -> None:
+            log.warning("watchdog (no ntfy topic set): %s: %s", msg.title, msg.body)
 
-            async def take_snapshot() -> bytes:
-                return await manager.printer.snapshot()
+        async def take_snapshot() -> bytes:
+            return await manager.printer.snapshot()
 
-            async def pause_print() -> Any:
-                return await manager.printer.pause()
+        async def pause_print() -> Any:
+            return await manager.printer.pause()
 
-            dog = PrintWatchdog(
-                ntfy_sender(notify.ntfy_url) if notify is not None else log_only,
-                watchdog,
-                snapshot=take_snapshot if notify is not None else None,
-                pause=pause_print if (watchdog.pause and enable_control) else None,
+        dog = PrintWatchdog(
+            ntfy_sender(notify.ntfy_url) if notify is not None else log_only,
+            wd_cfg,
+            snapshot=take_snapshot if notify is not None else None,
+            pause=pause_print if enable_control else None,
+        )
+        if vis_cfg is not None:
+            from pycentauri.vision import VisionMonitor
+
+            async def fetch_gcode(name: str) -> list[str]:
+                return await _download_gcode(manager, name)
+
+            dog.vision = VisionMonitor(
+                vis_cfg, snapshot=take_snapshot, fetch_gcode=fetch_gcode, alarm=dog.vision_alarm
             )
-            if vision is not None:
-                from pycentauri.vision import VisionMonitor
-
-                async def fetch_gcode(name: str) -> list[str]:
-                    return await _download_gcode(manager, name)
-
-                dog.vision = VisionMonitor(
-                    vision, snapshot=take_snapshot, fetch_gcode=fetch_gcode, alarm=dog.vision_alarm
-                )
-            dog_task = asyncio.create_task(dog.run(manager), name="pycentauri-watchdog")
+        dog.obico = ObicoMonitor(ob_cfg, frames, snapshot=take_snapshot, alarm=dog.detector_alarm)
+        dog_task: asyncio.Task[None] | None = asyncio.create_task(
+            dog.run(manager), name="pycentauri-watchdog"
+        )
         app.state.watchdog = dog
         await manager.start()
         try:
             yield
         finally:
-            if dog_task is not None and dog is not None:
+            if dog_task is not None:
                 dog_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await dog_task
@@ -600,14 +626,63 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    if vision is not None:
+    @app.get("/api/watchdog", tags=["watchdog"])
+    async def watchdog_info(request: Request) -> dict[str, Any]:
+        """The watchdog's settings and what its detectors last saw."""
+        dog = getattr(request.app.state, "watchdog", None)
+        out = settings.public()
+        out["notify"] = notify is not None
+        vis = getattr(dog, "vision", None)
+        if vis is not None:
+            last = vis.last
+            out["vision_state"] = {
+                "calibrated": vis.camera is not None,
+                "last": None
+                if last is None
+                else {
+                    "missing": last.missing,
+                    "top_missing": last.top_missing,
+                    "extra": last.extra,
+                },
+            }
+        ob = getattr(dog, "obico", None)
+        if ob is not None:
+            out["obico_state"] = {
+                "active": ob.active,
+                "frames": ob.prediction.current_frame_num,
+                "score": ob.prediction.normalized(ob_cfg.sensitivity),
+                "last_error": ob.last_error,
+            }
+        return out
+
+    @app.put("/api/watchdog", tags=["watchdog"])
+    async def watchdog_update(body: dict[str, Any], request: Request) -> dict[str, Any]:
+        """Change detectors and tuning (a partial update), apply at once and save."""
+        ignored = settings.apply(body)
+        settings.save()
+        dog = getattr(request.app.state, "watchdog", None)
+        if dog is not None and getattr(dog, "vision", None) is not None:
+            dog.vision.reload()
+        out = await watchdog_info(request)
+        out["ignored"] = ignored
+        return out
+
+    @app.get("/api/obico/frame/{name}", tags=["watchdog"], response_class=Response)
+    async def obico_frame(name: str) -> Response:
+        """A snapshot kept briefly for Obico's detector to fetch (random, short-lived names)."""
+        jpeg = frames.get(name.removesuffix(".jpg"))
+        if jpeg is None:
+            raise HTTPException(status_code=404, detail="no such frame")
+        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    if vis_cfg is not None:
         _captures: dict[str, tuple[bytes, list[float] | None]] = {}
 
         def _vision_cfg_camera() -> Any:
             from pycentauri.vision import Camera
 
             try:
-                return Camera.load(vision.calibration)
+                return Camera.load(vis_cfg.calibration)
             except (OSError, ValueError, KeyError):
                 return None
 
@@ -618,14 +693,16 @@ def create_app(
 
             cal: dict[str, Any] = {}
             with contextlib.suppress(OSError, ValueError):
-                cal = _json.loads(vision.calibration.read_text())
+                cal = _json.loads(vis_cfg.calibration.read_text())
             dog = getattr(request.app.state, "watchdog", None)
             last = getattr(getattr(dog, "vision", None), "last", None)
             return {
                 "calibrated": bool(cal.get("P")),
                 "rms_px": cal.get("rms_px"),
-                "calibration_file": str(vision.calibration),
-                "watching": dog is not None and getattr(dog, "vision", None) is not None,
+                "calibration_file": str(vis_cfg.calibration),
+                "watching": bool(
+                    vis_cfg.enabled and dog is not None and getattr(dog, "vision", None)
+                ),
                 "last": None
                 if last is None
                 else {
@@ -679,7 +756,7 @@ def create_app(
                 )
             except ValueError as err:
                 raise HTTPException(status_code=400, detail=str(err)) from err
-            cam.save(vision.calibration, rms)
+            cam.save(vis_cfg.calibration, rms)
             dog = getattr(request.app.state, "watchdog", None)
             if dog is not None and getattr(dog, "vision", None) is not None:
                 dog.vision.reload()
@@ -1176,6 +1253,8 @@ def run(
     notify: NotifyConfig | None = None,
     watchdog: WatchdogConfig | None = None,
     vision: Any = None,
+    obico: ObicoConfig | None = None,
+    watchdog_settings: Path | None = None,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -1200,6 +1279,8 @@ def run(
         notify=notify,
         watchdog=watchdog,
         vision=vision,
+        obico=obico,
+        watchdog_settings=watchdog_settings,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —

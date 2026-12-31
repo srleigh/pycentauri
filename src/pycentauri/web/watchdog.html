@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pycentauri - print watchdog</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { padding: 16px; max-width: 860px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 4px 0 6px; }
+    h2 { font-size: 15px; margin: 0; }
+    p { line-height: 1.45; }
+    section { border: 1px solid #333; border-radius: 6px; padding: 12px 14px; margin: 12px 0; }
+    .head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .grid { display: grid; grid-template-columns: 1fr 140px; gap: 6px 12px; margin-top: 10px; align-items: center; }
+    .grid input[type=number], .grid input[type=text], .grid input[type=password], .grid select { width: 100%; box-sizing: border-box; }
+    .wide { grid-template-columns: 1fr 1.4fr; }
+    .state { font-size: 13px; opacity: 0.75; margin-top: 8px; }
+    .off .grid, .off .state { opacity: 0.45; }
+    .note { font-size: 13px; opacity: 0.7; }
+    .row { display: flex; gap: 10px; align-items: center; margin: 14px 0; }
+    #msg { font-weight: bold; }
+    label.switch { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+    input[type=number], input[type=text], input[type=password], select { background: #16181c; color: inherit; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font: inherit; }
+    a { color: #7fb4ff; }
+    button { padding: 6px 14px; }
+  </style>
+</head>
+<body>
+  <h1>Print watchdog</h1>
+  <p class="note">Three detectors watch running prints and warn on your phone (ntfy) with a picture.
+     Changes apply at once and are kept on the server. <span id="notify"></span></p>
+
+  <section id="sec-general">
+    <div class="head"><h2>When a detector warns</h2></div>
+    <div class="grid">
+      <span>Also pause the print <span class="note" id="control-note"></span></span>
+      <label class="switch"><input type="checkbox" data-k="status.pause"> pause</label>
+    </div>
+  </section>
+
+  <section id="sec-status">
+    <div class="head"><h2>Printer status</h2>
+      <label class="switch"><input type="checkbox" data-k="status.enabled"> on</label></div>
+    <p class="note">From the printer's own reports: no camera needed.</p>
+    <div class="grid">
+      <span>Warn when a layer takes longer than (minutes)</span><input type="number" step="1" data-k="status.stall_min">
+      <span>... and this many times the typical layer</span><input type="number" step="0.5" data-k="status.stall_factor">
+      <span>Nozzle off its target by more than (°C)</span><input type="number" step="1" data-k="status.nozzle_tolerance_c">
+      <span>Bed off its target by more than (°C)</span><input type="number" step="1" data-k="status.bed_tolerance_c">
+      <span>... for at least (seconds)</span><input type="number" step="10" data-k="status.temp_for_s">
+    </div>
+  </section>
+
+  <section id="sec-vision">
+    <div class="head"><h2>Camera vs. G-code</h2>
+      <label class="switch"><input type="checkbox" data-k="vision.enabled"> on</label></div>
+    <p class="note">Compares the picture with where the part should be. Needs a one-time
+       <a href="calibrate.html">camera calibration</a>. Lower limits warn sooner.</p>
+    <div class="grid">
+      <span>Check every (seconds)</span><input type="number" step="10" data-k="vision.interval_s">
+      <span>Bad checks in a row before warning</span><input type="number" step="1" data-k="vision.consecutive">
+      <span>Part outline not seen, more than (%)</span><input type="number" step="5" data-k="vision.missing_limit" data-pct>
+      <span>Newest layers not seen, more than (%)</span><input type="number" step="5" data-k="vision.top_missing_limit" data-pct>
+      <span>New material away from the part, more than (% of the bed)</span><input type="number" step="0.5" data-k="vision.extra_limit" data-pct>
+      <span>Start once the part is this tall (mm)</span><input type="number" step="0.5" data-k="vision.min_z_mm">
+    </div>
+    <div class="state" id="vision-state"></div>
+  </section>
+
+  <section id="sec-obico">
+    <div class="head"><h2>Obico spaghetti detector</h2>
+      <label class="switch"><input type="checkbox" data-k="obico.enabled"> on</label></div>
+    <p class="note">Obico's trained detector, running as its own service (the <code>ml_api</code> container of
+       obico-server). It fetches each snapshot from this server, so the address below must reach this server.</p>
+    <div class="grid wide">
+      <span>Detector address</span><input type="text" placeholder="http://192.168.1.20:3333" data-k="obico.url">
+      <span>This server, as the detector reaches it</span><input type="text" placeholder="http://192.168.1.10:8787" data-k="obico.image_base">
+      <span>Detector token (if it has one) <span class="note" id="token-note"></span></span><input type="password" placeholder="unchanged" data-k="obico.token">
+      <span>Snapshot every (seconds)</span><input type="number" step="1" data-k="obico.interval_s">
+      <span>Sensitivity</span>
+      <select data-k="obico.sensitivity">
+        <option value="0.8">low (0.8)</option><option value="1">medium (1.0)</option><option value="1.2">high (1.2)</option>
+      </select>
+    </div>
+    <div class="state" id="obico-state"></div>
+  </section>
+
+  <div class="row"><button id="save">Save</button> <span id="msg"></span></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+let current = null;
+
+function get(obj, path) { return path.split(".").reduce((o, k) => (o ? o[k] : undefined), obj); }
+
+function fill(d) {
+  current = d;
+  document.querySelectorAll("[data-k]").forEach((el) => {
+    const [sec, key] = el.dataset.k.split(".");
+    if (!d[sec]) { el.closest("section").hidden = true; return; }
+    const v = d[sec][key];
+    if (el.type === "checkbox") el.checked = !!v;
+    else if (key === "token") el.value = "";
+    else if (el.tagName === "SELECT") el.value = String(v);
+    else if (el.hasAttribute("data-pct")) el.value = +(v * 100).toFixed(2);
+    else el.value = v ?? "";
+  });
+  for (const sec of ["status", "vision", "obico"]) {
+    const box = $("#sec-" + sec);
+    if (box && d[sec]) box.classList.toggle("off", !d[sec].enabled);
+  }
+  $("#notify").textContent = d.notify ? "" : "No ntfy topic is set on the server: warnings only go to its log.";
+  $("#control-note").textContent = d.control ? "" : "(the server was started without --enable-control: it can only warn)";
+  $("[data-k='status.pause']").disabled = !d.control;
+  $("#token-note").textContent = d.obico && d.obico.token_set ? "(set)" : "";
+  const vs = d.vision_state;
+  $("#vision-state").textContent = !vs ? "" : (!vs.calibrated ? "Not calibrated yet." :
+    vs.last ? `Last check: outline ${(100 * (1 - vs.last.missing)).toFixed(0)} % seen, newest layers ` +
+      `${(100 * (1 - vs.last.top_missing)).toFixed(0)} %, new material ${(100 * vs.last.extra).toFixed(1)} % of the bed.`
+      : "Calibrated; no check yet.");
+  const os = d.obico_state;
+  $("#obico-state").textContent = !os ? "" : (!os.active ? "Not active (switched off, or no addresses set)." :
+    os.last_error ? "Last request failed: " + os.last_error :
+    `This print: ${os.frames} snapshots checked, score ${(100 * os.score).toFixed(0)} % (warns at 33 %, pauses at 67 %).`);
+}
+
+async function load() {
+  try { fill(await (await fetch("../api/watchdog")).json()); }
+  catch (e) { $("#msg").textContent = "Could not reach the server."; }
+}
+
+$("#save").onclick = async () => {
+  const body = {};
+  document.querySelectorAll("[data-k]").forEach((el) => {
+    const [sec, key] = el.dataset.k.split(".");
+    if (!current || !current[sec] || el.disabled) return;
+    let v;
+    if (el.type === "checkbox") v = el.checked;
+    else if (key === "token") { if (!el.value) return; v = el.value; }
+    else if (el.type === "text") v = el.value;
+    else { v = parseFloat(el.value); if (isNaN(v)) return; if (el.hasAttribute("data-pct")) v /= 100; }
+    (body[sec] = body[sec] || {})[key] = v;
+  });
+  const r = await fetch("../api/watchdog", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json();
+  if (r.ok) { fill(d); $("#msg").textContent = "Saved." + (d.ignored && d.ignored.length ? " Ignored: " + d.ignored.join(", ") : ""); }
+  else $("#msg").textContent = "Saving failed.";
+  setTimeout(() => ($("#msg").textContent = ""), 4000);
+};
+
+load();
+setInterval(() => { if (!document.activeElement || document.activeElement === document.body) load(); }, 15000);
+</script>
+</body>
+</html>

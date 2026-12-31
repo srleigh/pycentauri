@@ -477,3 +477,46 @@ async def test_vision_endpoints_calibrate_and_report(
         r = await client.get("/openapi.json")
         assert r.status_code == 200 and "/api/vision/calibrate" in r.json()["paths"]
     await server.stop()
+
+
+async def test_watchdog_settings_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    server = _FakePrinter()
+    await server.start()
+    monkeypatch.setattr("pycentauri.client.WS_PORT", server.port)
+    f = tmp_path / "wd.json"
+    app = server_module.create_app("127.0.0.1", mainboard_id=MAINBOARD, watchdog_settings=f)
+    async with app.router.lifespan_context(app), await _asgi_client(app) as client:
+        r = await client.get("/api/watchdog")
+        d = r.json()
+        assert r.status_code == 200
+        assert d["status"]["enabled"] is False and d["obico"]["enabled"] is False
+        assert d["control"] is False and d["obico_state"]["active"] is False
+        r = await client.put(
+            "/api/watchdog",
+            json={
+                "status": {"enabled": True, "stall_min": 45},
+                "obico": {
+                    "enabled": True,
+                    "url": "http://det:3333",
+                    "image_base": "http://me:8787",
+                    "token": "s3cret",
+                    "sensitivity": 1.2,
+                },
+            },
+        )
+        d = r.json()
+        assert r.status_code == 200 and d["ignored"] == []
+        assert d["status"]["enabled"] is True and d["status"]["stall_min"] == 45
+        assert d["obico_state"]["active"] is True and d["obico"]["token_set"] is True
+        assert "s3cret" not in r.text
+        assert app.state.watchdog.config.stall_min == 45  # applied to the running watchdog
+        assert f.exists()
+        r = await client.get("/ui/watchdog.html")
+        assert r.status_code == 200 and "Print watchdog" in r.text
+        r = await client.get("/api/obico/frame/nothing.jpg")
+        assert r.status_code == 404
+        app.state.watchdog.obico._frames.put(b"jpeg")
+        tok = next(iter(app.state.watchdog.obico._frames._frames))
+        r = await client.get(f"/api/obico/frame/{tok}.jpg")
+        assert r.status_code == 200 and r.content == b"jpeg"
+    await server.stop()

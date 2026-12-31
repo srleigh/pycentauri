@@ -15,6 +15,20 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **Obico's spaghetti detector** (`--obico-url`, `--obico-image-base`,
+  `--obico-token`, `--obico-interval`, `--obico-sensitivity`): snapshots go to a
+  self-hosted Obico `ml_api` detector while printing; its detections are scored
+  with Obico's own algorithm and hyperparameters (smoothed confidence against
+  the long-term baseline, 30 safe frames per print, warn, then pause at 1.75x).
+  The detector fetches snapshots from `/api/obico/frame/<random>.jpg`, kept two
+  minutes. The warning carries the snapshot with the detector's boxes.
+- **Watchdog settings page** `/ui/watchdog.html` and `GET`/`PUT /api/watchdog`:
+  switch each detector (status, camera vs. G-code, Obico) on or off and set its
+  main tuning while the server runs; saved to `--watchdog-settings` (default
+  `~/.config/pycentauri/watchdog.json`, mode 600), which then overrides the
+  command line. The watchdog now always runs, with each detector following its
+  switch; `--watchdog`, `--vision` and `--obico-url` set the starting state.
+  Obico's first-level warning only warns; pausing follows the pause switch.
 - **Camera check against the G-code** (`--vision` with `--watchdog`, extra
   `pycentauri[vision]`: numpy, Pillow). The job's G-code is read from the
   printer; every `--vision-interval` s (default 60) the part's outline at the

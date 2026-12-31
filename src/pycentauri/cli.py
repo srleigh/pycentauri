@@ -61,6 +61,18 @@ AccessCodeOpt = Annotated[
 JsonOpt = Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")]
 
 
+def _lan_address() -> str:
+    """This computer's address on the LAN (the interface a default route would use)."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("10.255.255.255", 1))  # no packet is sent
+            return str(sk.getsockname()[0])
+    except OSError:
+        return "127.0.0.1"
+
+
 def _echo_err(msg: str) -> None:
     typer.echo(msg, err=True)
 
@@ -798,7 +810,7 @@ def cmd_server(
         "--vision/--no-vision",
         envvar="PYCENTAURI_VISION",
         help=(
-            "Camera check against the G-code (with --watchdog): warns when the part isn't where it "
+            "Camera check against the G-code: warns when the part isn't where it "
             "should be or plastic appears where there should be none. Calibrate at /ui/calibrate.html. "
             "Needs pip install 'pycentauri[vision]'."
         ),
@@ -825,6 +837,60 @@ def cmd_server(
             help="Save every camera check (picture, overlay, numbers) to this folder, for tuning.",
         ),
     ] = None,
+    obico_url: Annotated[
+        str | None,
+        typer.Option(
+            "--obico-url",
+            envvar="PYCENTAURI_OBICO_URL",
+            help=(
+                "Obico's spaghetti detector (its ml_api service, e.g. http://192.168.1.20:3333): "
+                "sends it a snapshot every --obico-interval seconds while printing."
+            ),
+        ),
+    ] = None,
+    obico_image_base: Annotated[
+        str | None,
+        typer.Option(
+            "--obico-image-base",
+            envvar="PYCENTAURI_OBICO_IMAGE_BASE",
+            help="This server's address as the detector reaches it (default: this computer's LAN address).",
+        ),
+    ] = None,
+    obico_token: Annotated[
+        str | None,
+        typer.Option(
+            "--obico-token",
+            envvar="PYCENTAURI_OBICO_TOKEN",
+            help="The detector's ML_API_TOKEN, if set.",
+        ),
+    ] = None,
+    obico_interval: Annotated[
+        float,
+        typer.Option(
+            "--obico-interval",
+            envvar="PYCENTAURI_OBICO_INTERVAL",
+            help="Seconds between snapshots.",
+        ),
+    ] = 10.0,
+    obico_sensitivity: Annotated[
+        float,
+        typer.Option(
+            "--obico-sensitivity",
+            envvar="PYCENTAURI_OBICO_SENSITIVITY",
+            help="Obico's detective sensitivity: 0.8 low, 1.0 medium, 1.2 high.",
+        ),
+    ] = 1.0,
+    watchdog_settings: Annotated[
+        str,
+        typer.Option(
+            "--watchdog-settings",
+            envvar="PYCENTAURI_WATCHDOG_SETTINGS",
+            help=(
+                "Where changes made on /ui/watchdog.html are saved. They override these options "
+                "from then on; delete the file to go back."
+            ),
+        ),
+    ] = "~/.config/pycentauri/watchdog.json",
 ) -> None:
     """Run the HTTP + SSE server (requires `pip install 'pycentauri[server]'`)."""
     try:
@@ -849,29 +915,45 @@ def cmd_server(
             max_wait_s=max(0.0, notify_max_wait) * 60,
         )
 
-    watchdog_cfg = None
-    if watchdog:
-        from pycentauri.watchdog import WatchdogConfig
+    from pycentauri.obico import ObicoConfig
+    from pycentauri.watchdog import WatchdogConfig
 
-        if watchdog_pause and not enable_control:
-            _echo_err("--watchdog-pause needs --enable-control: the watchdog will only warn.")
-        if not notify_ntfy:
-            _echo_err("--watchdog without --notify-ntfy only logs its warnings.")
-        watchdog_cfg = WatchdogConfig(stall_min=max(1.0, watchdog_stall_min), pause=watchdog_pause)
+    if watchdog_pause and not enable_control:
+        _echo_err("--watchdog-pause needs --enable-control: the watchdog will only warn.")
+    if (watchdog or vision or obico_url) and not notify_ntfy:
+        _echo_err("The watchdog without --notify-ntfy only logs its warnings.")
+    watchdog_cfg = WatchdogConfig(
+        enabled=watchdog, stall_min=max(1.0, watchdog_stall_min), pause=watchdog_pause
+    )
+    image_base = obico_image_base or f"http://{_lan_address()}:{port}"
+    if obico_url and bind in ("127.0.0.1", "localhost") and not obico_image_base:
+        _echo_err(
+            "--obico-url with --bind 127.0.0.1: the detector can only fetch snapshots from this "
+            "server if it runs on this computer with host networking. Use --bind 0.0.0.0 or set "
+            "--obico-image-base."
+        )
+    obico_cfg = ObicoConfig(
+        url=obico_url or "",
+        image_base=image_base,
+        token=obico_token or "",
+        interval_s=max(5.0, obico_interval),
+        sensitivity=obico_sensitivity,
+        enabled=bool(obico_url),
+    )
 
     vision_cfg = None
-    if vision:
-        try:
-            from pycentauri.vision import VisionConfig
-        except ImportError as err:
+    try:
+        from pycentauri.vision import VisionConfig
+    except ImportError as err:
+        if vision:
             _echo_err("Camera check not installed. Install with: pip install 'pycentauri[vision]'")
             raise typer.Exit(code=1) from err
-        if not watchdog:
-            _echo_err("--vision without --watchdog: calibration only, prints aren't checked.")
+    else:
         vision_cfg = VisionConfig(
             calibration=Path(vision_calibration).expanduser(),
             interval_s=max(10.0, vision_interval),
             debug_dir=Path(vision_debug).expanduser() if vision_debug else None,
+            enabled=vision,
         )
 
     rtsp_cfg = None
@@ -900,6 +982,8 @@ def cmd_server(
         notify=notify_cfg,
         watchdog=watchdog_cfg,
         vision=vision_cfg,
+        obico=obico_cfg,
+        watchdog_settings=Path(watchdog_settings).expanduser(),
     )
 
 

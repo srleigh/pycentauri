@@ -427,6 +427,7 @@ class VisionConfig:
     extra_limit: float = 0.02  # new material outside the part, share of the bed
     min_z_mm: float = 2.0  # start checking once the part is this tall
     debug_dir: Path | None = None
+    enabled: bool = True
 
 
 # states before the first layer: the bed is still empty
@@ -482,7 +483,7 @@ class VisionMonitor:
             self.camera = None
 
     def observe(self, st: Any) -> None:
-        if self.camera is None:
+        if self.camera is None or not self.config.enabled:
             return
         code = getattr(st, "print_status", None)
         name = getattr(st, "filename", None)
