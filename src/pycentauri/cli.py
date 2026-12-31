@@ -772,6 +772,27 @@ def cmd_server(
         envvar="PYCENTAURI_NOTIFY_MAX_WAIT",
         help="Announce a finished print after this many minutes at most, cool or not.",
     ),
+    watchdog: bool = typer.Option(
+        False,
+        "--watchdog/--no-watchdog",
+        envvar="PYCENTAURI_WATCHDOG",
+        help=(
+            "Watch running prints: warn (through --notify-ntfy, with a camera snapshot) when the "
+            "layer stops advancing, a temperature stays off target, or the printer reports an error."
+        ),
+    ),
+    watchdog_stall_min: float = typer.Option(
+        20.0,
+        "--watchdog-stall-min",
+        envvar="PYCENTAURI_WATCHDOG_STALL_MIN",
+        help="Warn when a layer takes longer than this many minutes (and 4x the typical layer).",
+    ),
+    watchdog_pause: bool = typer.Option(
+        False,
+        "--watchdog-pause/--no-watchdog-pause",
+        envvar="PYCENTAURI_WATCHDOG_PAUSE",
+        help="Also pause the print when the watchdog warns (needs --enable-control).",
+    ),
 ) -> None:
     """Run the HTTP + SSE server (requires `pip install 'pycentauri[server]'`)."""
     try:
@@ -795,6 +816,16 @@ def cmd_server(
             bed_temp_c=notify_bed_temp,
             max_wait_s=max(0.0, notify_max_wait) * 60,
         )
+
+    watchdog_cfg = None
+    if watchdog:
+        from pycentauri.watchdog import WatchdogConfig
+
+        if watchdog_pause and not enable_control:
+            _echo_err("--watchdog-pause needs --enable-control: the watchdog will only warn.")
+        if not notify_ntfy:
+            _echo_err("--watchdog without --notify-ntfy only logs its warnings.")
+        watchdog_cfg = WatchdogConfig(stall_min=max(1.0, watchdog_stall_min), pause=watchdog_pause)
 
     rtsp_cfg = None
     if rtsp:
@@ -820,6 +851,7 @@ def cmd_server(
         rtsp_config=rtsp_cfg,
         check_updates=check_updates,
         notify=notify_cfg,
+        watchdog=watchdog_cfg,
     )
 
 

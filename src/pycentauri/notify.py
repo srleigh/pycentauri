@@ -14,6 +14,7 @@ own ntfy server); nothing is sent unless a topic is set.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import logging
 import urllib.request
@@ -50,17 +51,35 @@ class Message:
     body: str
     tags: str = ""
     priority: str = "default"
+    attachment: bytes | None = None  # e.g. a camera snapshot (JPEG), sent as a file
+    filename: str = "snapshot.jpg"
 
 
 Sender = Callable[[Message], Awaitable[None]]
 
 
+def _header(value: str) -> str:
+    """An HTTP header value: plain ASCII as is, anything else as an RFC 2047
+    encoded word, which ntfy decodes (headers can't carry raw UTF-8)."""
+    if value.isascii():
+        return value
+    return "=?UTF-8?B?" + base64.b64encode(value.encode("utf-8")).decode("ascii") + "?="
+
+
 def ntfy_sender(url: str, *, timeout: float = 10.0) -> Sender:
-    """A sender that POSTs to an ntfy topic URL. Fail-silent (logs a warning)."""
+    """A sender that POSTs to an ntfy topic URL. Fail-silent (logs a warning).
+
+    A message with an attachment is sent as the request body (ntfy shows it as
+    a picture), with the text in the ``Message`` header."""
 
     def post(msg: Message) -> None:
-        req = urllib.request.Request(url, data=msg.body.encode("utf-8"), method="POST")
-        req.add_header("Title", msg.title)
+        if msg.attachment is not None:
+            req = urllib.request.Request(url, data=msg.attachment, method="PUT")
+            req.add_header("Message", _header(msg.body))
+            req.add_header("Filename", msg.filename)
+        else:
+            req = urllib.request.Request(url, data=msg.body.encode("utf-8"), method="POST")
+        req.add_header("Title", _header(msg.title))
         req.add_header("Priority", msg.priority)
         if msg.tags:
             req.add_header("Tags", msg.tags)

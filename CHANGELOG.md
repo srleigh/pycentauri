@@ -7,6 +7,17 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Print watchdog** (`centauri server --watchdog`, off by default). Watches
+  running prints and warns through the `--notify-ntfy` topic, with a camera
+  snapshot attached, when the layer stops advancing (longer than
+  `--watchdog-stall-min`, default 20 min, and 4x the typical recent layer;
+  pauses, heating and levelling don't count), when the nozzle or bed stays off
+  its target (15 / 10 °C for 3 min, after reaching it), or when the printer
+  reports an error code. Once per print per kind, re-armed when it clears.
+  `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **ntfy messages can carry a picture**: `Message(attachment=...)` is sent as
+  the request body with the text in the `Message` header; non-ASCII titles
+  and messages are encoded (RFC 2047) so they arrive intact.
 - **Print previews.** The dashboard shows the picture the slicer embedded in
   the G-code (the one on the printer's screen) for the current job, and small
   previews in the file list and print history. New endpoint

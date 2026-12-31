@@ -59,6 +59,7 @@ from pycentauri.connect import connect_auto
 from pycentauri.discovery import DiscoveredPrinter
 from pycentauri.discovery import discover as lan_discover
 from pycentauri.notify import NotifyConfig, PrintNotifier, ntfy_sender
+from pycentauri.watchdog import PrintWatchdog, WatchdogConfig
 
 log = logging.getLogger(__name__)
 
@@ -393,6 +394,7 @@ def create_app(
     rtsp_config: rtsp_module.RtspConfig | None = None,
     check_updates: bool = False,
     notify: NotifyConfig | None = None,
+    watchdog: WatchdogConfig | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -401,7 +403,9 @@ def create_app(
     Control endpoints are registered only when ``enable_control`` is ``True``.
     ``rtsp_config`` enables the ``/api/rtsp/*`` endpoints and the "STREAM"
     panel in the web UI. ``notify`` sends a phone notification (ntfy) when a
-    print ends.
+    print ends. ``watchdog`` watches running prints for stalls, temperatures
+    off target and error codes, and warns through the same ntfy topic (only
+    logs, if none is set); with ``watchdog.pause`` it also pauses the print.
     """
 
     @asynccontextmanager
@@ -430,10 +434,35 @@ def create_app(
                 max_wait_s=notify.max_wait_s,
             )
             notify_task = asyncio.create_task(notifier.run(manager), name="pycentauri-notifier")
+        dog: PrintWatchdog | None = None
+        dog_task: asyncio.Task[None] | None = None
+        if watchdog is not None:
+
+            async def log_only(msg: Any) -> None:
+                log.warning("watchdog (no ntfy topic set): %s: %s", msg.title, msg.body)
+
+            async def take_snapshot() -> bytes:
+                return await manager.printer.snapshot()
+
+            async def pause_print() -> Any:
+                return await manager.printer.pause()
+
+            dog = PrintWatchdog(
+                ntfy_sender(notify.ntfy_url) if notify is not None else log_only,
+                watchdog,
+                snapshot=take_snapshot if notify is not None else None,
+                pause=pause_print if (watchdog.pause and enable_control) else None,
+            )
+            dog_task = asyncio.create_task(dog.run(manager), name="pycentauri-watchdog")
         await manager.start()
         try:
             yield
         finally:
+            if dog_task is not None and dog is not None:
+                dog_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await dog_task
+                await dog.close()
             if notify_task is not None and notifier is not None:
                 notify_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -996,6 +1025,7 @@ def run(
     rtsp_config: rtsp_module.RtspConfig | None = None,
     check_updates: bool = False,
     notify: NotifyConfig | None = None,
+    watchdog: WatchdogConfig | None = None,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -1018,6 +1048,7 @@ def run(
         rtsp_config=rtsp_config,
         check_updates=check_updates,
         notify=notify,
+        watchdog=watchdog,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —

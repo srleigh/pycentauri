@@ -239,6 +239,11 @@ centauri server --host 192.168.1.209 --check-updates
 # Phone notification when a print ends (ntfy; off unless set). A finished
 # print is announced once the bed has cooled to 43 °C.
 centauri server --host 192.168.1.209 --notify-ntfy https://ntfy.sh/<secret-topic>
+
+# Print watchdog: warns (with a camera snapshot) when a running print stalls,
+# a temperature stays off target, or the printer reports an error; can pause it
+centauri server --host 192.168.1.189 --access-code Ab3dEf --enable-control \
+                --notify-ntfy https://ntfy.sh/<secret-topic> --watchdog --watchdog-pause
 ```
 
 **Notifications** (`--notify-ntfy`, or `PYCENTAURI_NOTIFY_NTFY`): install the
@@ -251,6 +256,24 @@ stopped or failed print is announced at once. Only print
 ends seen while the server runs count, so a restart doesn't re-announce an old
 print. This is one HTTP POST per print to the URL you give, which can also be
 your own ntfy server.
+
+**Watchdog** (`--watchdog`, or `PYCENTAURI_WATCHDOG`): watches each running
+print from the printer's own status updates, for long prints you leave alone.
+It warns through the `--notify-ntfy` topic, with a camera snapshot attached
+(without a topic it only logs):
+
+- **no progress:** a layer has taken longer than `--watchdog-stall-min`
+  minutes (default 20) *and* 4 times the typical recent layer. Time paused,
+  heating or levelling doesn't count, and slow tall parts raise the limit;
+- **temperature off target:** after reaching its target in this print, the
+  nozzle stays more than 15 °C (the bed 10 °C) away for 3 minutes. A changed
+  target restarts the clock, so a cooler first layer isn't a fault;
+- **an error code** from the printer while printing.
+
+Each warning comes once per print and re-arms when the problem clears. With
+`--watchdog-pause` (needs `--enable-control`) the watchdog also pauses the
+print, so you can look before deciding to resume or stop. It can't see a part
+that has come off the bed while the printer carries on: that needs the camera.
 
 The server holds a single long-lived connection to the printer
 (WebSocket for CC1, MQTT for CC2) with automatic reconnect and
