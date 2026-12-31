@@ -18,7 +18,7 @@ from typing import Annotated, Any
 
 import typer
 
-from pycentauri import __version__
+from pycentauri import __version__, paths
 from pycentauri.client import Printer
 from pycentauri.connect import connect_auto
 from pycentauri.discovery import discover as discover_printers
@@ -808,9 +808,9 @@ def cmd_server(
         typer.Option(
             "--vision-calibration",
             envvar="PYCENTAURI_VISION_CALIBRATION",
-            help="Where the camera calibration is kept.",
+            help="Where the camera calibration is kept (default: vision-calibration.json in the config folder).",
         ),
-    ] = "~/.config/pycentauri/vision-calibration.json",
+    ] = "",
     vision_interval: float = typer.Option(
         60.0,
         "--vision-interval",
@@ -847,9 +847,11 @@ def cmd_server(
     timelapse_dir: Annotated[
         str,
         typer.Option(
-            "--timelapse-dir", envvar="PYCENTAURI_TIMELAPSE_DIR", help="Where timelapses are kept."
+            "--timelapse-dir",
+            envvar="PYCENTAURI_TIMELAPSE_DIR",
+            help="Where timelapses are kept (default: timelapse in the data folder).",
         ),
-    ] = "~/.local/share/pycentauri/timelapse",
+    ] = "",
     timelapse_keep: Annotated[
         int,
         typer.Option(
@@ -888,7 +890,7 @@ def cmd_server(
                 "from then on; delete the file to go back."
             ),
         ),
-    ] = "~/.config/pycentauri/watchdog.json",
+    ] = "",
 ) -> None:
     """Run the HTTP + SSE server (requires `pip install 'pycentauri[server]'`)."""
     try:
@@ -937,7 +939,9 @@ def cmd_server(
             raise typer.Exit(code=1) from err
     else:
         vision_cfg = VisionConfig(
-            calibration=Path(vision_calibration).expanduser(),
+            calibration=Path(vision_calibration).expanduser()
+            if vision_calibration
+            else paths.config_dir() / "vision-calibration.json",
             interval_s=max(10.0, vision_interval),
             debug_dir=Path(vision_debug).expanduser() if vision_debug else None,
             enabled=vision,
@@ -970,11 +974,17 @@ def cmd_server(
         watchdog=watchdog_cfg,
         vision=vision_cfg,
         obico=obico_cfg,
-        watchdog_settings=Path(watchdog_settings).expanduser(),
+        watchdog_settings=Path(watchdog_settings).expanduser()
+        if watchdog_settings
+        else paths.config_dir() / "watchdog.json",
         self_update=auto_update,
         self_update_interval=auto_update_interval,
         timelapse=TimelapseConfig(
-            root=Path(timelapse_dir).expanduser(), enabled=timelapse, keep=max(1, timelapse_keep)
+            root=Path(timelapse_dir).expanduser()
+            if timelapse_dir
+            else paths.data_dir() / "timelapse",
+            enabled=timelapse,
+            keep=max(1, timelapse_keep),
         ),
     )
 
@@ -997,7 +1007,7 @@ def cmd_vision_check(
     ] = None,
     calibration: Annotated[
         str, typer.Option("--calibration", help="Camera calibration file.")
-    ] = "~/.config/pycentauri/vision-calibration.json",
+    ] = "",
     out: Annotated[
         Path | None, typer.Option("--out", "-o", help="Write the overlay picture here.")
     ] = None,
@@ -1015,13 +1025,16 @@ def cmd_vision_check(
         a, b, c = (float(v) for v in s.split(","))
         return a, b, c
 
-    cam = Camera.load(Path(calibration).expanduser())
+    cal_path = (
+        Path(calibration).expanduser()
+        if calibration
+        else paths.config_dir() / "vision-calibration.json"
+    )
+    cam = Camera.load(cal_path)
     with gcode.open(errors="replace") as fh:
         path = parse_gcode(fh)
     refs: list[tuple[bytes, Any]] = [(reference.read_bytes(), xyz(ref_head))]
-    chamber = load_chamber(
-        Path(calibration).expanduser()
-    )  # the empty chamber, from the calibration
+    chamber = load_chamber(cal_path)  # the empty chamber, from the calibration
     if chamber is not None:
         refs.append(chamber)
     res = check(cam, path, z, frame.read_bytes(), refs, xyz(head))

@@ -153,8 +153,6 @@ def test_detect_reads_pips_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
             return json.dumps(record) if name == "direct_url.json" else None
 
     monkeypatch.setattr(selfupdate, "_distribution", lambda n: Dist())
-    monkeypatch.setattr(selfupdate, "_in_container", lambda: False)
-    monkeypatch.delenv("container", raising=False)
     i = selfupdate.detect(state_file=tmp_path / "none.json")
     assert (i.kind, i.owner, i.repo, i.branch, i.commit) == (
         "pip-git",
@@ -175,3 +173,70 @@ def test_detect_reads_pips_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     assert i.kind == "pip-git" and i.commit == NEW
     record = {"url": "https://example.com/x.tar.gz", "archive_info": {}}
     assert selfupdate.detect(state_file=tmp_path / "s.json").kind is None
+
+
+class _ArchiveDist:
+    def __init__(self, url: str, written: Path) -> None:
+        self.url, self.written = url, written
+        self.files = [SimpleNamespace(name="direct_url.json", locate=lambda: written)]
+
+    def read_text(self, name: str) -> str | None:
+        return (
+            json.dumps({"url": self.url, "archive_info": {}}) if name == "direct_url.json" else None
+        )
+
+
+ZIP = "https://github.com/srleigh/pycentauri/archive/refs/heads/main.zip"
+
+
+def test_container_install_from_a_branch_archive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+    import time as _time
+
+    written = tmp_path / "direct_url.json"
+    written.write_text("{}")
+    monkeypatch.setattr(selfupdate, "_distribution", lambda n: _ArchiveDist(ZIP, written))
+    state = tmp_path / "state.json"
+    i = selfupdate.detect(state_file=state)  # installed just now, as at a container's start
+    assert (i.kind, i.branch, i.commit, i.assume_latest) == ("pip-git", "main", None, True)
+    old = _time.time() - 3600
+    os.utime(written, (old, old))
+    i = selfupdate.detect(state_file=state)  # installed an hour ago, commit unknown: update once
+    assert i.kind == "pip-git" and i.commit is None and not i.assume_latest
+    # a state file from before the last reinstall (the container started again) is ignored
+    state.write_text(json.dumps({"owner": "srleigh", "repo": "pycentauri", "commit": OLD}))
+    os.utime(state, (old - 100, old - 100))
+    assert selfupdate.detect(state_file=state).commit is None
+    os.utime(state, None)
+    assert selfupdate.detect(state_file=state).commit == OLD
+
+
+async def test_a_fresh_install_is_taken_as_the_newest(tmp_path: Path) -> None:
+    r = Rig(tmp_path)
+    r.up.install.commit, r.up.install.assume_latest = None, True
+    assert not await r.up.check()
+    assert r.cmds == [] and r.up.install.commit == NEW and r.up.state == "up to date"
+    assert json.loads(r.state.read_text())["commit"] == NEW
+
+
+async def test_an_unknown_old_install_updates_once(tmp_path: Path) -> None:
+    r = Rig(tmp_path)
+    r.up.install.commit = None
+    assert await r.up.check()
+    assert r.up.install.commit == NEW
+
+
+def test_one_data_folder_for_everything(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pycentauri import paths
+    from pycentauri.obico import ObicoConfig
+    from pycentauri.timelapse import TimelapseConfig
+
+    monkeypatch.setenv("PYCENTAURI_DATA", str(tmp_path))
+    assert paths.config_dir() == tmp_path / "config"
+    assert ObicoConfig().model_dir == tmp_path / "cache" / "obico"
+    assert TimelapseConfig().root == tmp_path / "data" / "timelapse"
+    assert selfupdate.state_path() == tmp_path / "cache" / "installed-commit.json"
+    monkeypatch.delenv("PYCENTAURI_DATA")
+    assert paths.config_dir() == Path("~/.config/pycentauri").expanduser()

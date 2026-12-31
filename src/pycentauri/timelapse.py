@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pycentauri import paths
+
 log = logging.getLogger(__name__)
 
 RUNNING = {13}  # printing
@@ -32,9 +34,7 @@ _ID = re.compile(r"^[0-9]{8}-[0-9]{6}-[A-Za-z0-9_.-]{1,80}$")
 
 @dataclass
 class TimelapseConfig:
-    root: Path = field(
-        default_factory=lambda: Path("~/.local/share/pycentauri/timelapse").expanduser()
-    )
+    root: Path = field(default_factory=lambda: paths.data_dir() / "timelapse")
     enabled: bool = True
     width: int = 960  # pictures are scaled down to this width
     keep: int = 50  # prints kept; older ones are deleted

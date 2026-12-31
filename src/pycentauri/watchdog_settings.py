@@ -26,7 +26,6 @@ from pycentauri.watchdog import WatchdogConfig
 
 log = logging.getLogger(__name__)
 
-DEFAULT_PATH = Path("~/.config/pycentauri/watchdog.json")
 
 # what the page may change, and the limits it's held to
 _LIMITS: dict[str, dict[str, tuple[float, float]]] = {

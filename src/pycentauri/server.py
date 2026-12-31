@@ -45,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-from pycentauri import __version__, mjpeg_broadcast
+from pycentauri import __version__, mjpeg_broadcast, paths
 from pycentauri import rtsp as rtsp_module
 from pycentauri import thumbnail as thumbnail_module
 from pycentauri.camera import CAMERA_PATH
@@ -474,7 +474,7 @@ def create_app(
             from pycentauri.vision import VisionConfig
 
             vis_cfg = VisionConfig(
-                calibration=Path("~/.config/pycentauri/vision-calibration.json").expanduser(),
+                calibration=paths.config_dir() / "vision-calibration.json",
                 enabled=False,
             )
         except ImportError:  # numpy / Pillow not installed: no camera check

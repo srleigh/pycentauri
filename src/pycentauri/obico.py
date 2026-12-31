@@ -5,7 +5,8 @@ that finds failed-print "spaghetti" in webcam pictures, and publishes it as an O
 with the open-source `obico-server <https://github.com/TheSpaghettiDetective/obico-server>`_
 (AGPL-3.0). pycentauri runs that model itself with onnxruntime (about 0.1 s a picture on a
 CPU): the first time the detector is switched on, the model file (about 200 MB) is
-downloaded from Obico's GitHub release into ``~/.cache/pycentauri/obico`` and checked
+downloaded from Obico's GitHub release into ``~/.cache/pycentauri/obico`` (see
+:mod:`pycentauri.paths`) and checked
 against its published SHA-256. Nothing else to install or start; pictures never leave
 your network.
 
@@ -28,6 +29,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from pycentauri import paths
 
 log = logging.getLogger(__name__)
 
@@ -58,7 +61,7 @@ class ObicoConfig:
     enabled: bool = True
     interval_s: float = 10.0
     sensitivity: float = 1.0
-    model_dir: Path = field(default_factory=lambda: Path("~/.cache/pycentauri/obico").expanduser())
+    model_dir: Path = field(default_factory=lambda: paths.cache_dir() / "obico")
 
 
 @dataclass

@@ -15,6 +15,12 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **`PYCENTAURI_DATA`**: one folder for all of pycentauri's files (`config`,
+  `cache`, `data` in it), for containers: map it to the host.
+- **Self-update in containers** installed from a GitHub archive (e.g.
+  `.../archive/refs/heads/main.zip` at every start): the branch is read from the
+  URL; a fresh install (in the last 15 minutes) is taken as the branch's newest
+  commit, so a container start doesn't reinstall at once.
 - **Timelapse of every print** (`--timelapse`, on by default; `--timelapse-dir`,
   `--timelapse-keep`): a snapshot at each new whole percent and one at the end,
   scaled to 960 px, with the percent, layer and time. `/ui/timelapse.html`

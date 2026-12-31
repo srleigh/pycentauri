@@ -328,9 +328,27 @@ the printer has been unreachable for 10 minutes, e.g. switched off), it
 installs it into its own Python environment, checks that the new version
 imports (and puts the old one back if not), and restarts itself in place, with
 the same command line. It works when pycentauri was installed from GitHub with
-pip (`pip install "pycentauri[server] @ git+https://github.com/<owner>/pycentauri"`)
-or runs from a git checkout (`pip install -e .`); in a container, or installed
-from PyPI, it says why it can't (`/api/update`, the watchdog page). The check
+pip (`pip install "pycentauri[server] @ git+https://github.com/<owner>/pycentauri"`,
+or from a branch archive, `.../archive/refs/heads/main.zip`), in a container
+too, or runs from a git checkout (`pip install -e .`); installed from PyPI, it
+says why it can't (`/api/update`, the watchdog page).
+
+**In Docker** (e.g. Unraid, a `python` image that installs pycentauri at every
+start): a plain `pip install <url>` skips the install when the container is
+restarted, because the same version from the same URL is already there, so
+force it, and keep pycentauri's files outside the container with
+`PYCENTAURI_DATA` (camera calibration, watchdog settings, timelapses, Obico's
+model; otherwise lost when the container is recreated):
+
+```sh
+# container command (Unraid: Post Arguments); map /data to e.g. /mnt/user/appdata/pycentauri
+# and set the variable PYCENTAURI_DATA=/data
+sh -c "pip install --no-cache-dir --force-reinstall --no-deps 'pycentauri @ https://github.com/<owner>/pycentauri/archive/refs/heads/main.zip' \
+    && pip install --no-cache-dir 'pycentauri[server] @ https://github.com/<owner>/pycentauri/archive/refs/heads/main.zip' \
+    && exec centauri server --bind 0.0.0.0 --port 8787"
+```
+
+Between restarts it updates itself as above. The check
 uses git's ref listing, not GitHub's API, so it isn't rate limited.
 
 The server holds a single long-lived connection to the printer
