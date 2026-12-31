@@ -59,7 +59,7 @@ from pycentauri.connect import connect_auto
 from pycentauri.discovery import DiscoveredPrinter
 from pycentauri.discovery import discover as lan_discover
 from pycentauri.notify import NotifyConfig, PrintNotifier, ntfy_sender
-from pycentauri.obico import FrameStore, ObicoConfig, ObicoMonitor
+from pycentauri.obico import ObicoConfig, ObicoMonitor
 from pycentauri.watchdog import PrintWatchdog, WatchdogConfig
 from pycentauri.watchdog_settings import WatchdogSettings
 
@@ -288,11 +288,17 @@ class TemperatureBody(BaseModel):
 
 
 class CalPoint(BaseModel):
-    """A calibration point: printer coordinates (mm) and where it is in the picture (px)."""
+    """A calibration click: ``kind`` "nozzle" (the nozzle tip; x, y the printer's position),
+    "mark" (a mark on the bed called ``name``; z the printer's z when captured) or "line"
+    (a point on the straight edge ``name``); u, v where it is in the picture (px);
+    ``capture`` the capture it was clicked in."""
 
-    x: float
-    y: float
-    z: float
+    kind: str = "nozzle"
+    name: str | None = None
+    capture: str | None = None
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
     u: float
     v: float
 
@@ -470,7 +476,6 @@ def create_app(
         wd_cfg, ob_cfg, vis_cfg, path=watchdog_settings, control=enable_control
     )
     settings.load()
-    frames = FrameStore()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -524,7 +529,8 @@ def create_app(
             dog.vision = VisionMonitor(
                 vis_cfg, snapshot=take_snapshot, fetch_gcode=fetch_gcode, alarm=dog.vision_alarm
             )
-        dog.obico = ObicoMonitor(ob_cfg, frames, snapshot=take_snapshot, alarm=dog.detector_alarm)
+        dog.obico = ObicoMonitor(ob_cfg, snapshot=take_snapshot, alarm=dog.detector_alarm)
+        dog.obico.prepare()  # fetch the detector's model in the background, once
         dog_task: asyncio.Task[None] | None = asyncio.create_task(
             dog.run(manager), name="pycentauri-watchdog"
         )
@@ -649,6 +655,9 @@ def create_app(
         if ob is not None:
             out["obico_state"] = {
                 "active": ob.active,
+                "model": ob.model.state,
+                "download": ob.model.progress,
+                "model_error": ob.model.error,
                 "frames": ob.prediction.current_frame_num,
                 "score": ob.prediction.normalized(ob_cfg.sensitivity),
                 "last_error": ob.last_error,
@@ -663,17 +672,11 @@ def create_app(
         dog = getattr(request.app.state, "watchdog", None)
         if dog is not None and getattr(dog, "vision", None) is not None:
             dog.vision.reload()
+        if dog is not None and getattr(dog, "obico", None) is not None:
+            dog.obico.prepare()
         out = await watchdog_info(request)
         out["ignored"] = ignored
         return out
-
-    @app.get("/api/obico/frame/{name}", tags=["watchdog"], response_class=Response)
-    async def obico_frame(name: str) -> Response:
-        """A snapshot kept briefly for Obico's detector to fetch (random, short-lived names)."""
-        jpeg = frames.get(name.removesuffix(".jpg"))
-        if jpeg is None:
-            raise HTTPException(status_code=404, detail="no such frame")
-        return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     if vis_cfg is not None:
         _captures: dict[str, tuple[bytes, list[float] | None]] = {}
@@ -699,6 +702,8 @@ def create_app(
             return {
                 "calibrated": bool(cal.get("P")),
                 "rms_px": cal.get("rms_px"),
+                "chamber_picture": getattr(getattr(dog, "vision", None), "chamber", None)
+                is not None,
                 "calibration_file": str(vis_cfg.calibration),
                 "watching": bool(
                     vis_cfg.enabled and dog is not None and getattr(dog, "vision", None)
@@ -745,22 +750,45 @@ def create_app(
         @app.post("/api/vision/calibrate", tags=["vision"])
         async def vision_calibrate(body: CalBody, request: Request) -> dict[str, Any]:
             """Fit the camera to the clicked points and save it."""
-            from pycentauri.vision import Camera
+            from pycentauri.vision import CalObs, Camera, save_chamber
 
+            obs = []
+            for p in body.points:
+                if p.kind == "mark":
+                    obs.append(CalObs(p.u, p.v, bed_z=p.z, mark=p.name or "mark"))
+                elif p.kind == "line":
+                    obs.append(CalObs(p.u, p.v, line=p.name or "edge"))
+                else:
+                    obs.append(CalObs(p.u, p.v, x=p.x, y=p.y, bed_z=p.z))
             try:
-                cam, rms = Camera.calibrate(
-                    [(p.x, p.y, p.z) for p in body.points],
-                    [(p.u, p.v) for p in body.points],
-                    body.width,
-                    body.height,
+                cam, rms, marks = await asyncio.to_thread(
+                    Camera.calibrate, obs, body.width, body.height
                 )
             except ValueError as err:
                 raise HTTPException(status_code=400, detail=str(err)) from err
-            cam.save(vis_cfg.calibration, rms)
+            cam.save(vis_cfg.calibration, rms, marks=marks)
+            # the empty chamber with the bed lowest: what's behind the part's newest layers
+            chamber = None
+            for jpeg, coord in _captures.values():
+                if (
+                    coord
+                    and len(coord) > 2
+                    and coord[2] >= 50
+                    and (chamber is None or coord[2] > chamber[1][2])
+                ):
+                    chamber = (jpeg, coord)
+            if chamber is not None:
+                save_chamber(vis_cfg.calibration, chamber[0], chamber[1])
             dog = getattr(request.app.state, "watchdog", None)
             if dog is not None and getattr(dog, "vision", None) is not None:
                 dog.vision.reload()
-            return {"rms_px": rms, "points": len(body.points)}
+            return {
+                "rms_px": rms,
+                "lens": cam.k1,
+                "points": len(body.points),
+                "marks": marks,
+                "chamber_picture": chamber is not None,
+            }
 
         @app.get("/api/vision/preview", tags=["vision"], response_class=Response)
         async def vision_preview(manager: PrinterManager = Depends(get_manager)) -> Response:
@@ -772,9 +800,11 @@ def create_app(
                 raise HTTPException(status_code=409, detail="not calibrated yet")
             try:
                 jpeg = await asyncio.wait_for(manager.printer.snapshot(), timeout=15)
+                st = await manager.printer.status()
             except Exception as err:
                 raise HTTPException(status_code=502, detail=f"snapshot failed: {err}") from err
-            pic = await asyncio.to_thread(bed_preview, cam, jpeg)
+            bed_z = float(st.coord[2]) if st.coord and len(st.coord) > 2 else 0.0
+            pic = await asyncio.to_thread(bed_preview, cam, jpeg, bed_z)
             return Response(pic, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/stream", tags=["read"])

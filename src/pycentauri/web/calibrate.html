@@ -17,45 +17,54 @@
     .mark { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #ffb347;
             border-radius: 50%; pointer-events: none; }
     .mark.bed { border-color: #50e3a4; }
+    .mark.line { border-color: #7fb4ff; width: 8px; height: 8px; margin: -4px 0 0 -4px; }
     table { border-collapse: collapse; width: 100%; font-size: 13px; }
     td, th { border-bottom: 1px solid #333; padding: 4px 6px; text-align: left; }
     button { padding: 6px 12px; }
     #result { font-weight: bold; }
     #preview { width: 100%; margin-top: 10px; }
     .dim { opacity: 0.7; }
+    select { background: #16181c; color: inherit; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font: inherit; }
   </style>
 </head>
 <body>
   <h1>Camera calibration for the print watchdog</h1>
-  <p>The watchdog compares the camera picture with the G-code. For that it needs to know where the camera is.
-     Give it at least six points it can see, <b>not all on the bed</b>: the nozzle tip at a few positions
-     (its coordinates come from the printer) and, if you like, the bed's corners.</p>
+  <p>The watchdog compares the camera picture with the G-code, so it needs to know where the camera is and
+     how its wide lens bends the picture. On the Centauri Carbon the nozzle always stays at one height and
+     the <b>bed</b> moves down as a print grows, so it learns from three kinds of clicks. Takes about ten minutes, once.</p>
   <ol>
-    <li><b>Nozzle points:</b> move the head with the printer's screen (or pause a print) so it stands still
-        somewhere in view. Press <i>Capture</i>, then click the nozzle tip in the picture. Do this at
-        5-8 places, at different heights: some high above the bed, some low.</li>
-    <li><b>Bed corners (optional):</b> pick a corner below, then click it in any picture. Jog to X0 Y0 once on
-        the printer's screen to see which corner that is.</li>
-    <li>Press <i>Calibrate</i>. Under 3 px is good. Then <i>Check</i> draws the bed's outline and a grid
-        on a fresh picture: it should sit on the bed.</li>
+    <li><b>Nozzle tip</b> (5-8 pictures): move the head with the printer's screen so it stands still somewhere in
+        view, press <i>Capture</i> and click the very tip of the nozzle. Spread the places out: front, back, left, right.</li>
+    <li><b>Bed marks</b> (one or two marks, 3 pictures each): pick something small and sharp on the plate that the
+        camera sees, e.g. the white dot at the middle of the plate's back edge, a corner of the plate or a bit of tape. Move the bed to about Z 10, then Z 100, then
+        Z 200 (as far down as the camera still sees it), press <i>Capture</i> each time and click the same mark.
+        The picture with the bed lowest is also kept: it shows the empty chamber.</li>
+    <li><b>Straight edges</b> (optional, makes the lens right at the picture's edges): click 4-6 points along a
+        long straight edge, e.g. a rail of the gantry, the plate's front edge or a lead screw, as far along it
+        as you can see. Two or three edges, in any picture.</li>
+    <li>Press <i>Calibrate</i>: under 2 px is good. <i>Check</i> then draws the bed's grid (green, at the bed's
+        height now) and the nozzle's plane (yellow) on a fresh picture: the grid should sit on the plate.</li>
   </ol>
+  <p class="dim">Keep the chamber light on while printing: the watchdog compares pictures.</p>
 
   <div class="row">
     <button id="capture">Capture</button>
-    <label>Next click marks:
+    <label>Clicks mark:
       <select id="mode">
-        <option value="nozzle">the nozzle tip (this picture's position)</option>
-        <option value="0,0">bed corner X0 Y0</option>
-        <option value="256,0">bed corner X256 Y0</option>
-        <option value="256,256">bed corner X256 Y256</option>
-        <option value="0,256">bed corner X0 Y256</option>
+        <option value="nozzle">the nozzle tip</option>
+        <option value="mark:A">bed mark A</option>
+        <option value="mark:B">bed mark B</option>
+        <option value="line:1">straight edge 1</option>
+        <option value="line:2">straight edge 2</option>
+        <option value="line:3">straight edge 3</option>
+        <option value="line:4">straight edge 4</option>
       </select>
     </label>
     <span id="state" class="dim"></span>
   </div>
 
   <table>
-    <thead><tr><th>#</th><th>what</th><th>x, y, z (mm)</th><th>picture (px)</th><th></th></tr></thead>
+    <thead><tr><th>#</th><th>what</th><th>printer position (mm)</th><th>picture (px)</th><th></th></tr></thead>
     <tbody id="points"></tbody>
   </table>
 
@@ -68,30 +77,37 @@
   <div id="captures"></div>
 
 <script>
-const points = [];      // {what, x, y, z, u, v, cap}
+const points = [];      // {kind, name, x, y, z, u, v, cap}
 let size = null;        // the camera picture's size
 
 const $ = (id) => document.getElementById(id);
+const label = (p) => p.kind === "nozzle" ? "nozzle tip" : p.kind === "mark" ? "bed mark " + p.name : "edge " + p.name;
 
 async function info() {
   try {
     const r = await (await fetch("../api/vision")).json();
     $("state").textContent = r.calibrated
-      ? `calibrated (${(r.rms_px ?? 0).toFixed(1)} px)` + (r.watching ? ", watching prints" : "")
+      ? `calibrated (${(r.rms_px ?? 0).toFixed(1)} px)` + (r.chamber_picture ? "" : ", no empty-chamber picture") +
+        (r.watching ? ", watching prints" : ", switched off")
       : "not calibrated yet";
-  } catch (e) { $("state").textContent = "vision is not enabled on this server"; }
+  } catch (e) { $("state").textContent = "the camera check isn't available on this server"; }
 }
 
 function render() {
   const tb = $("points");
   tb.innerHTML = "";
   points.forEach((p, i) => {
+    const pos = p.kind === "nozzle" ? `X${p.x.toFixed(1)} Y${p.y.toFixed(1)}` : p.kind === "mark" ? `bed at Z${p.z.toFixed(1)}` : "";
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${i + 1}</td><td>${p.what}</td><td>${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}</td>` +
+    tr.innerHTML = `<td>${i + 1}</td><td>${label(p)}</td><td>${pos}</td>` +
       `<td>${p.u.toFixed(0)}, ${p.v.toFixed(0)}</td><td><button data-i="${i}">remove</button></td>`;
     tb.appendChild(tr);
   });
-  tb.querySelectorAll("button").forEach((b) => b.onclick = () => { points.splice(+b.dataset.i, 1); drawMarks(); render(); });
+  tb.querySelectorAll("button").forEach((b) => b.onclick = () => { points.splice(+b.dataset.i, 1); render(); });
+  const n = points.filter((p) => p.kind === "nozzle").length;
+  const m = points.filter((p) => p.kind === "mark").length;
+  const l = points.filter((p) => p.kind === "line").length;
+  $("result").textContent = `${n} nozzle, ${m} bed-mark and ${l} edge clicks` + (n < 4 || m < 3 ? " (need 4+ nozzle and 3+ bed-mark clicks)" : "");
   drawMarks();
 }
 
@@ -101,7 +117,7 @@ function drawMarks() {
     const img = document.querySelector(`img[data-cap="${p.cap}"]`);
     if (!img) continue;
     const m = document.createElement("div");
-    m.className = "mark" + (p.what === "nozzle" ? "" : " bed");
+    m.className = "mark" + (p.kind === "mark" ? " bed" : p.kind === "line" ? " line" : "");
     m.style.left = (100 * p.u / img.naturalWidth) + "%";
     m.style.top = (100 * p.v / img.naturalHeight) + "%";
     img.parentElement.appendChild(m);
@@ -117,26 +133,23 @@ $("capture").onclick = async () => {
     size = { width: c.width, height: c.height };
     const box = document.createElement("div");
     box.className = "cap";
-    const pos = c.coord ? `nozzle at X${c.coord[0].toFixed(1)} Y${c.coord[1].toFixed(1)} Z${c.coord[2].toFixed(1)}` : "no nozzle position reported";
+    const pos = c.coord ? `head at X${c.coord[0].toFixed(1)} Y${c.coord[1].toFixed(1)}, bed at Z${c.coord[2].toFixed(1)}` : "no position reported";
     box.innerHTML = `<div class="dim">${pos}</div><div class="wrap"><img data-cap="${c.id}" src="../api/vision/capture/${c.id}"></div>`;
     $("captures").prepend(box);
     const img = box.querySelector("img");
+    img.onload = drawMarks;
     img.onclick = (ev) => {
       const rect = img.getBoundingClientRect();
       const u = (ev.clientX - rect.left) * img.naturalWidth / rect.width;
       const v = (ev.clientY - rect.top) * img.naturalHeight / rect.height;
-      const mode = $("mode").value;
-      if (mode === "nozzle") {
-        if (!c.coord) { alert("This picture has no nozzle position."); return; }
-        const i = points.findIndex((p) => p.cap === c.id && p.what === "nozzle");
+      const [kind, name] = $("mode").value.split(":");
+      if (kind !== "line" && !c.coord) { alert("This picture has no printer position."); return; }
+      if (kind !== "line") {   // one nozzle click, and one click per mark, per picture
+        const i = points.findIndex((p) => p.cap === c.id && p.kind === kind && (p.name || null) === (name || null));
         if (i >= 0) points.splice(i, 1);
-        points.push({ what: "nozzle", x: c.coord[0], y: c.coord[1], z: c.coord[2], u, v, cap: c.id });
-      } else {
-        const [x, y] = mode.split(",").map(Number);
-        const i = points.findIndex((p) => p.what === "corner " + mode);
-        if (i >= 0) points.splice(i, 1);
-        points.push({ what: "corner " + mode, x, y, z: 0, u, v, cap: c.id });
       }
+      const [x, y, z] = c.coord || [0, 0, 0];
+      points.push({ kind, name: name || null, x, y, z, u, v, cap: c.id });
       render();
     };
   } catch (e) { alert("Capture failed: " + e.message); }
@@ -144,13 +157,18 @@ $("capture").onclick = async () => {
 };
 
 $("calibrate").onclick = async () => {
-  if (!size || points.length < 6) { $("result").textContent = "Need at least 6 points."; return; }
+  if (!size) { $("result").textContent = "Capture some pictures first."; return; }
+  $("calibrate").disabled = true;
+  $("result").textContent = "Calibrating...";
   const r = await fetch("../api/vision/calibrate", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ points: points.map(({ x, y, z, u, v }) => ({ x, y, z, u, v })), ...size }),
+    body: JSON.stringify({ points: points.map(({ kind, name, cap, x, y, z, u, v }) => ({ kind, name, capture: cap, x, y, z, u, v })), ...size }),
   });
   const j = await r.json();
-  $("result").textContent = r.ok ? `Calibrated: ${j.rms_px.toFixed(1)} px RMS from ${j.points} points.` : j.detail;
+  $("result").textContent = r.ok
+    ? `Calibrated: ${j.rms_px.toFixed(1)} px RMS from ${j.points} clicks` + (j.chamber_picture ? "." : ". No picture with the bed below Z 50: the newest layers can't be checked until you add one.")
+    : "Not calibrated: " + j.detail;
+  $("calibrate").disabled = false;
   info();
 };
 

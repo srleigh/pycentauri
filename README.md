@@ -35,7 +35,7 @@ to and speaks the right protocol:
 ```sh
 pip install pycentauri                    # library + CLI
 pip install "pycentauri[mcp]"             # + MCP server
-pip install "pycentauri[server]"          # + HTTP REST/SSE server + web UI
+pip install "pycentauri[server]"          # + HTTP REST/SSE server + web UI + print watchdog
 pip install "pycentauri[mcp,server]"      # all Python surfaces
 ```
 
@@ -240,10 +240,10 @@ centauri server --host 192.168.1.209 --check-updates
 # print is announced once the bed has cooled to 43 °C.
 centauri server --host 192.168.1.209 --notify-ntfy https://ntfy.sh/<secret-topic>
 
-# Print watchdog: warns (with a camera snapshot) when a running print stalls,
-# a temperature stays off target, or the printer reports an error; can pause it
+# The print watchdog is built in and on by default; with a ntfy topic it warns
+# on your phone, with --enable-control it can also pause (switch on its page)
 centauri server --host 192.168.1.189 --access-code Ab3dEf --enable-control \
-                --notify-ntfy https://ntfy.sh/<secret-topic> --watchdog --watchdog-pause
+                --notify-ntfy https://ntfy.sh/<secret-topic>
 ```
 
 **Notifications** (`--notify-ntfy`, or `PYCENTAURI_NOTIFY_NTFY`): install the
@@ -257,103 +257,58 @@ ends seen while the server runs count, so a restart doesn't re-announce an old
 print. This is one HTTP POST per print to the URL you give, which can also be
 your own ntfy server.
 
-**Watchdog** (`--watchdog`, or `PYCENTAURI_WATCHDOG`): watches each running
-print from the printer's own status updates, for long prints you leave alone.
-It warns through the `--notify-ntfy` topic, with a camera snapshot attached
-(without a topic it only logs):
+**Print watchdog**: built in and on by default, for long prints you leave
+alone. Three detectors watch each running print and warn through the
+`--notify-ntfy` topic with a picture (without a topic they only log). Set them
+up, switch them on or off and tune them on the watchdog page (`/ui/watchdog.html`,
+the *watchdog* link in the dashboard's top bar); nothing else to install or start.
 
-- **no progress:** a layer has taken longer than `--watchdog-stall-min`
-  minutes (default 20) *and* 4 times the typical recent layer. Time paused,
-  heating or levelling doesn't count, and slow tall parts raise the limit;
-- **temperature off target:** after reaching its target in this print, the
-  nozzle stays more than 15 °C (the bed 10 °C) away for 3 minutes. A changed
-  target restarts the clock, so a cooler first layer isn't a fault;
-- **an error code** from the printer while printing.
+- **Printer status**, from the printer's own reports: a layer taking longer than
+  20 minutes *and* 4 times the typical recent layer (time paused, heating or
+  levelling doesn't count); the nozzle more than 15 °C (the bed 10 °C) off a
+  target it had reached, for 3 minutes (a changed target restarts the clock); an
+  error code while printing.
+- **Obico's spaghetti detector**: [Obico](https://www.obico.io) (formerly The
+  Spaghetti Detective) trained a neural network that recognises failed-print
+  spaghetti in webcam pictures. pycentauri runs its model itself (about 0.1 s a
+  picture on a CPU, nothing leaves your network): the model (about 200 MB) is
+  downloaded once from Obico's GitHub release, the first time the detector is
+  on, and checked against its published checksum. A snapshot is checked every 10
+  seconds while printing and scored the way Obico's own server does: the
+  detections are smoothed over time and measured against the printer's
+  long-term baseline, so one odd picture or a part that always "looks like"
+  spaghetti doesn't trip it, and the first 30 pictures of a print never alarm.
+  It warns at one level and, 1.75 times above it, can pause. Sensitivity is
+  Obico's: low 0.8, medium 1.0, high 1.2.
+- **Camera vs. G-code**: the printer knows from the G-code what should be on
+  the bed at every moment, so every minute (from 2 mm up) the part's outline at
+  the current height is drawn into the camera picture and compared with what the
+  camera sees. It warns when most of the outline or its newest layers aren't
+  there (a part that came off the bed, fell over, shifted or stopped growing),
+  or new material appears away from the part (spaghetti, a blob, a loose part),
+  three checks in a row, with the picture and the outline drawn on it: green
+  where the part is seen, red where it's missing, magenta for material where
+  none should be. "Nothing new" is judged against empty-bed pictures taken in
+  the first layers, moved in the picture to where the bed is now (the Centauri
+  Carbon lowers its bed as a print grows), plus a picture of the empty chamber
+  from the calibration. The print head and its gantry are left out.
 
-Each warning comes once per print and re-arms when the problem clears. With
-`--watchdog-pause` (needs `--enable-control`) the watchdog also pauses the
-print, so you can look before deciding to resume or stop. It can't see a part
-that has come off the bed while the printer carries on: for that, add the
-camera check.
+  It needs a one-time camera calibration at `/ui/calibrate.html` (about ten
+  minutes): click the nozzle tip at 5-8 places, a mark on the plate (e.g. the
+  white dot at its back edge) with the bed at about Z 10, 100 and 200, and,
+  optionally, points along a few straight edges (rails, the plate's edge, a
+  lead screw) so the wide lens is right at the picture's edges. *Check* then
+  draws the bed's grid on a live picture. Keep the chamber light on during
+  prints: the check compares pictures.
 
-**Camera check** (`--vision`, with `--watchdog`; `pip install "pycentauri[vision]"`):
-the printer knows from the G-code exactly what should be on the bed at every
-moment, so the watchdog draws the part's outline at the current height into
-the webcam picture and compares it with what the camera sees, against a picture
-of the empty bed it takes when the print starts. Every `--vision-interval`
-seconds (default 60) while printing, from 2 mm up:
-
-- **part not where it should be:** most of the outline, or its newest layers
-  (the top 5 mm, or 15 % of the height), shows nothing new. A part that has come
-  off the bed, fallen over, shifted or stopped growing;
-- **plastic where there should be none:** new material away from the part over
-  more than 2 % of the bed. Spaghetti, a blob, a loose part.
-
-Three bad checks in a row raise a warning (and pause, with `--watchdog-pause`),
-with the snapshot attached and the expected outline drawn on it: green where the
-part is seen, red where it's missing, magenta for material where none should be.
-The print head and the gantry are left out of the comparison.
-
-It needs to know where the camera is: open `/ui/calibrate.html`, capture the
-nozzle standing still at 5-8 places at different heights (jog it from the
-printer's screen) and click its tip in each picture, optionally also the bed's
-corners, then *Calibrate* and *Check*. The calibration is kept in
-`--vision-calibration` (default `~/.config/pycentauri/vision-calibration.json`).
-Keep the chamber light on during prints: the check compares pictures.
-
-To tune it, `--vision-debug <folder>` saves every check (picture, overlay,
-numbers), and `centauri vision-check <gcode> <frame> <reference> --z <mm>
---head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs a check on saved pictures.
-
-**Obico's spaghetti detector** (`--obico-url`): [Obico](https://www.obico.io)
-(formerly The Spaghetti Detective) trained a neural network that recognises
-failed-print spaghetti in webcam pictures. Its detector is a separate service
-from the open-source [obico-server](https://github.com/TheSpaghettiDetective/obico-server)
-(AGPL-3.0) that you run yourself, e.g. on a home server with Docker (amd64 or
-arm64; it downloads about 400 MB of model weights when built):
-
-```sh
-git clone -b release https://github.com/TheSpaghettiDetective/obico-server
-cd obico-server/ml_api
-docker build -t obico-ml-api .
-docker run -d --restart unless-stopped -p 3333:3333 obico-ml-api
-```
-
-pycentauri then sends it a snapshot every `--obico-interval` seconds (default
-10) while printing, and decides as Obico's own server does: the detections'
-confidence is smoothed over time and compared with the printer's long-term
-baseline, so one odd picture or a part that always "looks like" spaghetti
-doesn't trip it, and the first 30 pictures of each print never alarm. It warns
-at one level and, 1.75 times above that, can pause (with `--watchdog-pause`).
-`--obico-sensitivity` is Obico's setting: 0.8 low, 1.0 medium, 1.2 high. The
-detector fetches each snapshot from pycentauri (a random address valid for two
-minutes), so pycentauri must listen on the network (`--bind 0.0.0.0`) and
-`--obico-image-base` must be its address as the detector sees it (default:
-this computer's LAN address and `--port`). If the detector was started with an
-`ML_API_TOKEN`, pass it as `--obico-token`.
-
-The detectors complement each other: Obico's knows what spaghetti looks like;
-the camera check knows where your part should be, so it also notices a part
-that came off the bed before any spaghetti forms.
-
-**Switching detectors and tuning** (`/ui/watchdog.html`, linked as *watchdog*
-in the dashboard's top bar): each detector (printer status, camera vs. G-code,
-Obico) has an on/off switch and its main settings: the stall time, the
-temperature tolerances, how much of the part may be missing or how much new
-material may appear, how many bad checks in a row, how often to check, Obico's
-addresses and sensitivity, and whether a warning also pauses the print. Changes
-apply at once and are saved to `--watchdog-settings` (default
-`~/.config/pycentauri/watchdog.json`, readable only by you since it can hold the
-Obico token), which overrides the command-line options from then on: delete it
-to go back to them. The same is available as `GET`/`PUT /api/watchdog`. Pausing
-needs the server started with `--enable-control`; the page can't grant that.
-
-```sh
-centauri server --host 192.168.1.189 --access-code Ab3dEf --enable-control \
-                --notify-ntfy https://ntfy.sh/<secret-topic> \
-                --watchdog --watchdog-pause --vision --vision-debug ~/watchdog-pictures \
-                --bind 0.0.0.0 --obico-url http://192.168.1.20:3333
-```
+Each warning comes once per print. Pausing on a warning is a switch on the page
+and needs the server started with `--enable-control`. The page's settings are
+saved to `~/.config/pycentauri/watchdog.json` (`--watchdog-settings`) and
+override the command line (`--no-watchdog`, `--no-vision`, `--no-obico`,
+`--watchdog-stall-min`, `--watchdog-pause`, `--vision-interval`) from then on.
+To tune the camera check, `--vision-debug <folder>` saves every check (picture,
+overlay, numbers), and `centauri vision-check <gcode> <frame> <reference> --z
+<bed z> --head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs one on saved pictures.
 
 The server holds a single long-lived connection to the printer
 (WebSocket for CC1, MQTT for CC2) with automatic reconnect and

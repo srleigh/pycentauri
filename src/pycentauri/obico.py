@@ -1,32 +1,32 @@
-"""Spaghetti detection with Obico's detector (opt-in).
+"""Spaghetti detection with Obico's trained detector, built in.
 
 `Obico <https://www.obico.io>`_ (formerly The Spaghetti Detective) trained a neural network
-that finds failed-print "spaghetti" in webcam pictures. Its detector runs as a small
-web service, the ``ml_api`` container of the open-source `obico-server
-<https://github.com/TheSpaghettiDetective/obico-server>`_ (AGPL-3.0), which you run
-yourself, e.g. with Docker on a home computer. It doesn't take uploads: it downloads the
-picture from a URL it's given. So pycentauri keeps each snapshot for a minute at
-``/api/obico/frame/<token>.jpg`` and passes that URL; ``image_base`` must be an address of
-this server that the detector can reach.
+that finds failed-print "spaghetti" in webcam pictures, and publishes it as an ONNX model
+with the open-source `obico-server <https://github.com/TheSpaghettiDetective/obico-server>`_
+(AGPL-3.0). pycentauri runs that model itself with onnxruntime (about 0.1 s a picture on a
+CPU): the first time the detector is switched on, the model file (about 200 MB) is
+downloaded from Obico's GitHub release into ``~/.cache/pycentauri/obico`` and checked
+against its published SHA-256. Nothing else to install or start; pictures never leave
+your network.
 
-The detector returns boxes with a confidence each. Whether a print is failing is decided
-the way Obico's own server does (``backend/lib/prediction.py``, reimplemented here): the
-frame's summed confidence is smoothed (exponentially, span 12 frames) and compared, after
-taking off a long-term baseline, with thresholds; the first 30 frames of a print count as
-safe. ``sensitivity`` scales the score as Obico's "detective sensitivity" does (0.8 low,
-1.0 medium, 1.2 high). A score past the warning level warns; past 1.75 times that level it
-can pause the print.
+Whether a print is failing is decided the way Obico's own server does
+(``backend/lib/prediction.py``, reimplemented here): the frame's summed confidence is
+smoothed (exponentially, span 12 frames) and compared, after taking off a long-term
+baseline, with thresholds; the first 30 frames of a print count as safe. ``sensitivity``
+scales the score as Obico's "detective sensitivity" does (0.8 low, 1.0 medium, 1.2 high).
+A score past the warning level warns; past 1.75 times that level it can pause the print.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import logging
-import secrets
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -41,17 +41,24 @@ INIT_SAFE_FRAME_NUM = 30
 ROLLING_MEAN_SHORT_MULTIPLE = 3.8
 ESCALATING_FACTOR = 1.75
 VISUALIZATION_THRESH = 0.2
-FRAME_TTL_S = 120.0
+
+
+# The model Obico's server uses (ml_api/model/model-weights.onnx.url and .sha256)
+MODEL_URL = (
+    "https://github.com/TheSpaghettiDetective/obico-server/releases/download/"
+    "ml-models-2026-11-23/model-weights-5a6b1be1fa.onnx"
+)
+MODEL_SHA256 = "0a6ebd8e30dbf6a450c50f9c0a5406f04ba7eb1c99fd5996e888c78bb383b9aa"
+DETECT_THRESH = 0.08  # a box counts from this confidence (Obico's ml_api THRESH)
+NMS_THRESH = 0.45
 
 
 @dataclass
 class ObicoConfig:
-    url: str = ""  # the detector, e.g. http://192.168.1.20:3333
-    image_base: str = ""  # this server as the detector reaches it, e.g. http://192.168.1.10:8787
-    token: str = ""  # ML_API_TOKEN, if the detector was started with one
+    enabled: bool = True
     interval_s: float = 10.0
     sensitivity: float = 1.0
-    enabled: bool = True
+    model_dir: Path = field(default_factory=lambda: Path("~/.cache/pycentauri/obico").expanduser())
 
 
 @dataclass
@@ -113,28 +120,121 @@ def _rolling(p: float, mean: float, count: int, win: int) -> float:
     return mean + (p - mean) / float(win if win <= count else count + 1)
 
 
-class FrameStore:
-    """Snapshots kept for a short while under random tokens, for the detector to fetch."""
+class Model:
+    """Obico's detector: downloaded once, then run in-process with onnxruntime."""
 
-    def __init__(
-        self, ttl_s: float = FRAME_TTL_S, now: Callable[[], float] = time.monotonic
-    ) -> None:
-        self._frames: dict[str, tuple[float, bytes]] = {}
-        self._ttl = ttl_s
-        self._now = now
+    def __init__(self, model_dir: Path, url: str = MODEL_URL, sha256: str = MODEL_SHA256) -> None:
+        self.path = model_dir / f"obico-{sha256[:12]}.onnx"
+        self.url = url
+        self.sha256 = sha256
+        self.state = "ready" if self.path.exists() else "missing"  # missing/downloading/ready/error
+        self.progress = 0.0
+        self.error: str | None = None
+        self._session: Any = None
+        self._lock = asyncio.Lock()
 
-    def put(self, jpeg: bytes) -> str:
-        t = self._now()
-        self._frames = {k: v for k, v in self._frames.items() if t - v[0] < self._ttl}
-        token = secrets.token_urlsafe(16)
-        self._frames[token] = (t, jpeg)
-        return token
+    async def ensure(self) -> bool:
+        """Download the model if needed (once; concurrent callers wait). True when ready."""
+        if self.path.exists():
+            self.state = "ready"
+            return True
+        async with self._lock:
+            if self.path.exists():
+                self.state = "ready"
+                return True
+            self.state, self.progress, self.error = "downloading", 0.0, None
+            try:
+                await self._download()
+                self.state = "ready"
+                return True
+            except Exception as err:
+                self.state, self.error = "error", repr(err)
+                log.warning("could not download Obico's model: %r", err)
+                return False
 
-    def get(self, token: str) -> bytes | None:
-        hit = self._frames.get(token)
-        if hit is None or self._now() - hit[0] >= self._ttl:
-            return None
-        return hit[1]
+    async def _download(self) -> None:
+        import httpx
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        part = self.path.with_suffix(".part")
+        digest = hashlib.sha256()
+        async with (
+            httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30, read=120)) as c,
+            c.stream("GET", self.url) as r,
+        ):
+            r.raise_for_status()
+            total = int(r.headers.get("content-length") or 0)
+            done = 0
+            with part.open("wb") as fh:
+                async for chunk in r.aiter_bytes(1 << 20):
+                    fh.write(chunk)
+                    digest.update(chunk)
+                    done += len(chunk)
+                    self.progress = done / total if total else 0.0
+        if digest.hexdigest() != self.sha256:
+            part.unlink(missing_ok=True)
+            raise ValueError("the downloaded model doesn't match Obico's published checksum")
+        part.replace(self.path)
+
+    def detect(self, jpeg: bytes) -> list[list[Any]]:
+        """Boxes ``[label, confidence, (xc, yc, w, h)]`` in picture pixels (blocking)."""
+        import numpy as np
+        from PIL import Image
+
+        if self._session is None:
+            import onnxruntime
+
+            opts = onnxruntime.SessionOptions()
+            opts.intra_op_num_threads = 2  # leave the rest of the computer alone
+            self._session = onnxruntime.InferenceSession(
+                str(self.path), opts, providers=["CPUExecutionProvider"]
+            )
+        sess = self._session
+        inp = sess.get_inputs()[0]
+        h, w = int(inp.shape[2]), int(inp.shape[3])
+        im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+        width, height = im.size
+        x = np.asarray(im.resize((w, h), Image.Resampling.BILINEAR), dtype=np.float32)
+        x = (x.transpose(2, 0, 1)[None] / 255.0).astype(np.float32)
+        boxes, confs = sess.run(None, {inp.name: x})[:2]
+        return decode(boxes[0, :, 0, :], confs[0].max(axis=1), width, height)
+
+
+def decode(boxes: Any, conf: Any, width: int, height: int) -> list[list[Any]]:
+    """YOLO output (normalised x1, y1, x2, y2 and a confidence per box) to picture boxes,
+    keeping those over the threshold and dropping overlaps (non-maximum suppression)."""
+    import numpy as np
+
+    keep_mask = conf > DETECT_THRESH
+    b, c = boxes[keep_mask], conf[keep_mask]
+    order = np.argsort(-c)
+    kept: list[int] = []
+    area = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+    while order.size:
+        i = int(order[0])
+        kept.append(i)
+        rest = order[1:]
+        iw = np.maximum(0.0, np.minimum(b[i, 2], b[rest, 2]) - np.maximum(b[i, 0], b[rest, 0]))
+        ih = np.maximum(0.0, np.minimum(b[i, 3], b[rest, 3]) - np.maximum(b[i, 1], b[rest, 1]))
+        inter = iw * ih
+        iou = inter / np.maximum(area[i] + area[rest] - inter, 1e-12)
+        order = rest[iou <= NMS_THRESH]
+    out: list[list[Any]] = []
+    for i in kept:
+        x1, y1, x2, y2 = (float(v) for v in b[i])
+        out.append(
+            [
+                "failure",
+                float(c[i]),
+                (
+                    (x1 + x2) / 2 * width,
+                    (y1 + y2) / 2 * height,
+                    (x2 - x1) * width,
+                    (y2 - y1) * height,
+                ),
+            ]
+        )
+    return out
 
 
 def draw_boxes(jpeg: bytes, detections: list[Any]) -> bytes:
@@ -163,18 +263,18 @@ class ObicoMonitor:
     def __init__(
         self,
         config: ObicoConfig,
-        frames: FrameStore,
         *,
         snapshot: Callable[[], Awaitable[bytes]],
         alarm: Callable[[str, str, str, bytes | None, bool], None],
-        detect: Callable[[str], Awaitable[list[Any]]] | None = None,
+        detect: Callable[[bytes], list[Any]] | None = None,
         now: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
-        self._frames = frames
+        self.model = Model(config.model_dir)
         self._snapshot = snapshot
         self._alarm = alarm
-        self._detect = detect or self._http_detect
+        self._detect = detect or self.model.detect
+        self._own_model = detect is None
         self._now = now
         self.prediction = Prediction()
         self._file: str | None = None
@@ -186,7 +286,17 @@ class ObicoMonitor:
 
     @property
     def active(self) -> bool:
-        return bool(self.config.enabled and self.config.url and self.config.image_base)
+        return self.config.enabled
+
+    def prepare(self) -> None:
+        """Fetch the model in the background if the detector is on and it isn't there yet."""
+        if self.config.enabled and self._own_model and self.model.state in ("missing", "error"):
+            self._spawn(self.model.ensure())
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def observe(self, st: Any) -> None:
         if not self.active:
@@ -202,32 +312,20 @@ class ObicoMonitor:
             self._warned = self._paused = False
         if code != 13 or self._busy:
             return
+        if self._own_model and self.model.state != "ready":
+            self.prepare()
+            return
         t = self._now()
         if t < self._next:
             return
         self._next = t + self.config.interval_s
         self._busy = True
-        task = asyncio.ensure_future(self._check())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def _http_detect(self, image_url: str) -> list[Any]:
-        import httpx
-
-        headers = {"Authorization": f"Bearer {self.config.token}"} if self.config.token else {}
-        async with httpx.AsyncClient(timeout=30) as c:
-            r = await c.get(
-                self.config.url.rstrip("/") + "/p/", params={"img": image_url}, headers=headers
-            )
-            r.raise_for_status()
-            return list(r.json().get("detections", []))
+        self._spawn(self._check())
 
     async def _check(self) -> None:
         try:
             frame = await self._snapshot()
-            token = self._frames.put(frame)
-            url = f"{self.config.image_base.rstrip('/')}/api/obico/frame/{token}.jpg"
-            detections = await self._detect(url)
+            detections = await asyncio.to_thread(self._detect, frame)
             self.last_error = None
         except Exception as err:
             self.last_error = repr(err)

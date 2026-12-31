@@ -425,10 +425,9 @@ async def test_start_print_request_body_validation(monkeypatch: pytest.MonkeyPat
 async def test_vision_endpoints_calibrate_and_report(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    pytest.importorskip("numpy")
     from pycentauri.vision import VisionConfig
     from pycentauri.watchdog import WatchdogConfig
-    from tests.test_vision import CAM, H, W
+    from tests.test_vision import H, W, cal_obs
 
     server = _FakePrinter()
     await server.start()
@@ -449,74 +448,68 @@ async def test_vision_endpoints_calibrate_and_report(
         )
         r = await client.get("/ui/calibrate.html")
         assert r.status_code == 200 and "Camera calibration" in r.text
-        world = [
-            (0, 0, 0),
-            (256, 0, 0),
-            (256, 256, 0),
-            (0, 256, 0),
-            (60, 80, 120),
-            (200, 40, 60),
-            (128, 200, 180),
-        ]
-        uv = CAM.project(__import__("numpy").array(world, dtype=float))
-        pts = [
-            {"x": x, "y": y, "z": z, "u": u, "v": v}
-            for (x, y, z), (u, v) in zip(world, uv.tolist(), strict=True)
-        ]
+        pts = []
+        for o in cal_obs(edges=True):
+            kind = "line" if o.line else "mark" if o.mark else "nozzle"
+            pts.append(
+                {
+                    "kind": kind,
+                    "name": o.line or o.mark,
+                    "x": o.x or 0,
+                    "y": o.y or 0,
+                    "z": o.bed_z,
+                    "u": o.u,
+                    "v": o.v,
+                }
+            )
         r = await client.post(
             "/api/vision/calibrate", json={"points": pts, "width": W, "height": H}
         )
-        assert r.status_code == 200 and r.json()["rms_px"] < 0.1
+        j = r.json()
+        assert r.status_code == 200 and j["rms_px"] < 0.1 and abs(j["lens"] + 0.18) < 0.01
+        assert set(j["marks"]) == {"A", "B"} and j["chamber_picture"] is False  # nothing captured
         assert cal.exists()
         r = await client.get("/api/vision")
         assert r.json()["calibrated"] is True
+        nozzle_only = [p for p in pts if p["kind"] == "nozzle"]
         r = await client.post(
-            "/api/vision/calibrate", json={"points": pts[:4], "width": W, "height": H}
+            "/api/vision/calibrate", json={"points": nozzle_only, "width": W, "height": H}
         )
-        assert r.status_code == 400
+        assert r.status_code == 400 and "bed heights" in r.json()["detail"]
         r = await client.get("/openapi.json")
         assert r.status_code == 200 and "/api/vision/calibrate" in r.json()["paths"]
     await server.stop()
 
 
 async def test_watchdog_settings_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from pycentauri.obico import ObicoConfig
+
     server = _FakePrinter()
     await server.start()
     monkeypatch.setattr("pycentauri.client.WS_PORT", server.port)
     f = tmp_path / "wd.json"
-    app = server_module.create_app("127.0.0.1", mainboard_id=MAINBOARD, watchdog_settings=f)
+    app = server_module.create_app(
+        "127.0.0.1",
+        mainboard_id=MAINBOARD,
+        watchdog_settings=f,
+        obico=ObicoConfig(enabled=False, model_dir=tmp_path / "model"),
+    )
     async with app.router.lifespan_context(app), await _asgi_client(app) as client:
         r = await client.get("/api/watchdog")
         d = r.json()
         assert r.status_code == 200
         assert d["status"]["enabled"] is False and d["obico"]["enabled"] is False
-        assert d["control"] is False and d["obico_state"]["active"] is False
+        assert d["control"] is False and d["obico_state"]["model"] == "missing"
         r = await client.put(
             "/api/watchdog",
-            json={
-                "status": {"enabled": True, "stall_min": 45},
-                "obico": {
-                    "enabled": True,
-                    "url": "http://det:3333",
-                    "image_base": "http://me:8787",
-                    "token": "s3cret",
-                    "sensitivity": 1.2,
-                },
-            },
+            json={"status": {"enabled": True, "stall_min": 45}, "obico": {"sensitivity": 1.2}},
         )
         d = r.json()
         assert r.status_code == 200 and d["ignored"] == []
         assert d["status"]["enabled"] is True and d["status"]["stall_min"] == 45
-        assert d["obico_state"]["active"] is True and d["obico"]["token_set"] is True
-        assert "s3cret" not in r.text
+        assert d["obico"]["sensitivity"] == 1.2
         assert app.state.watchdog.config.stall_min == 45  # applied to the running watchdog
         assert f.exists()
         r = await client.get("/ui/watchdog.html")
         assert r.status_code == 200 and "Print watchdog" in r.text
-        r = await client.get("/api/obico/frame/nothing.jpg")
-        assert r.status_code == 404
-        app.state.watchdog.obico._frames.put(b"jpeg")
-        tok = next(iter(app.state.watchdog.obico._frames._frames))
-        r = await client.get(f"/api/obico/frame/{tok}.jpg")
-        assert r.status_code == 200 and r.content == b"jpeg"
     await server.stop()

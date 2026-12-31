@@ -15,23 +15,33 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
-- **Obico's spaghetti detector** (`--obico-url`, `--obico-image-base`,
-  `--obico-token`, `--obico-interval`, `--obico-sensitivity`): snapshots go to a
-  self-hosted Obico `ml_api` detector while printing; its detections are scored
-  with Obico's own algorithm and hyperparameters (smoothed confidence against
-  the long-term baseline, 30 safe frames per print, warn, then pause at 1.75x).
-  The detector fetches snapshots from `/api/obico/frame/<random>.jpg`, kept two
-  minutes. The warning carries the snapshot with the detector's boxes.
+- **Obico's spaghetti detector, built in** (`--obico/--no-obico`, on by
+  default): pycentauri runs Obico's ONNX model itself with onnxruntime (about
+  0.1 s a picture on a CPU); the model (~200 MB) is downloaded once from
+  Obico's GitHub release, the first time the detector is on, into
+  `~/.cache/pycentauri/obico`, and checked against its published SHA-256. A
+  snapshot every 10 s while printing; detections are scored with Obico's own
+  algorithm and hyperparameters (smoothed confidence against the long-term
+  baseline, 30 safe frames per print): warn, then pause at 1.75x if pausing is
+  on. The warning carries the snapshot with the detector's boxes.
 - **Watchdog settings page** `/ui/watchdog.html` and `GET`/`PUT /api/watchdog`:
   switch each detector (status, camera vs. G-code, Obico) on or off and set its
   main tuning while the server runs; saved to `--watchdog-settings` (default
-  `~/.config/pycentauri/watchdog.json`, mode 600), which then overrides the
-  command line. The watchdog now always runs, with each detector following its
-  switch; `--watchdog`, `--vision` and `--obico-url` set the starting state.
-  Obico's first-level warning only warns; pausing follows the pause switch.
-- **Camera check against the G-code** (`--vision` with `--watchdog`, extra
-  `pycentauri[vision]`: numpy, Pillow). The job's G-code is read from the
-  printer; every `--vision-interval` s (default 60) the part's outline at the
+  `~/.config/pycentauri/watchdog.json`), which then overrides the command line.
+  The watchdog is now on by default, with every detector; the camera check waits
+  for its calibration. numpy, Pillow and onnxruntime are now part of the
+  `server` extra.
+- **Camera check: the moving bed and the wide lens.** The Centauri Carbon lowers
+  its bed as a print grows, with the nozzle at one height: the check now works in
+  frame coordinates (z from the nozzle's plane), moves the empty-bed pictures'
+  bed to where it is now, and fills what the bed hid then from a picture of the
+  empty chamber kept with the calibration. Up to three empty-bed pictures are
+  taken in the first layers, with the head in different places. The camera
+  model has radial lens distortion (division model). Calibration: the nozzle tip
+  at 4+ places, marks on the bed at 2+ bed heights (positions solved with the
+  camera) and optional straight edges for the lens; the plate's edge is left out.
+- **Camera check against the G-code** (`--vision`). The job's G-code is read
+  from the printer; every `--vision-interval` s (default 60) the part's outline at the
   current height is projected into the webcam picture and compared with a
   picture of the empty bed taken at the start: warns when the outline, or its
   newest layers, isn't seen (part off the bed, shifted, stopped growing), or new

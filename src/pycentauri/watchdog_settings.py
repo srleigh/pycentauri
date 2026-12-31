@@ -11,7 +11,7 @@ The command-line options give the starting values. Changes made on the page appl
 and are saved to a JSON file (``~/.config/pycentauri/watchdog.json`` by default), which
 overrides the command line from then on; delete it to go back. Pausing a print stays
 tied to the server's ``--enable-control``: the page can turn the pausing on or off, but
-can't give the server control it wasn't started with. The Obico token is never sent back.
+can't give the server control it wasn't started with.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ _LIMITS: dict[str, dict[str, tuple[float, float]]] = {
     "obico": {"interval_s": (5, 600), "sensitivity": (0.5, 2.0)},
 }
 _BOOLS = {"status": ("enabled", "pause"), "vision": ("enabled",), "obico": ("enabled",)}
-_STRINGS = {"obico": ("url", "image_base", "token")}
+_STRINGS: dict[str, tuple[str, ...]] = {}
 
 
 class WatchdogSettings:
@@ -73,7 +73,7 @@ class WatchdogSettings:
         return {"status": self.status, "vision": self.vision, "obico": self.obico}[name]
 
     def public(self) -> dict[str, Any]:
-        """The settings as the page shows them (the Obico token as set or not)."""
+        """The settings as the page shows them."""
         out: dict[str, Any] = {"control": self.control, "vision_available": self.vision is not None}
         for name in ("status", "vision", "obico"):
             cfg = self._section(name)
@@ -81,10 +81,7 @@ class WatchdogSettings:
                 continue
             d: dict[str, Any] = {}
             for key in (*_BOOLS.get(name, ()), *_STRINGS.get(name, ()), *_LIMITS[name]):
-                if key == "token":
-                    d["token_set"] = bool(cfg.token)
-                else:
-                    d[key] = getattr(cfg, key)
+                d[key] = getattr(cfg, key)
             out[name] = d
         return out
 

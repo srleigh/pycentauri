@@ -14,7 +14,7 @@ import os
 import sys
 from collections.abc import Coroutine
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -59,18 +59,6 @@ AccessCodeOpt = Annotated[
     ),
 ]
 JsonOpt = Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")]
-
-
-def _lan_address() -> str:
-    """This computer's address on the LAN (the interface a default route would use)."""
-    import socket
-
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
-            sk.connect(("10.255.255.255", 1))  # no packet is sent
-            return str(sk.getsockname()[0])
-    except OSError:
-        return "127.0.0.1"
 
 
 def _echo_err(msg: str) -> None:
@@ -785,7 +773,7 @@ def cmd_server(
         help="Announce a finished print after this many minutes at most, cool or not.",
     ),
     watchdog: bool = typer.Option(
-        False,
+        True,
         "--watchdog/--no-watchdog",
         envvar="PYCENTAURI_WATCHDOG",
         help=(
@@ -806,13 +794,13 @@ def cmd_server(
         help="Also pause the print when the watchdog warns (needs --enable-control).",
     ),
     vision: bool = typer.Option(
-        False,
+        True,
         "--vision/--no-vision",
         envvar="PYCENTAURI_VISION",
         help=(
             "Camera check against the G-code: warns when the part isn't where it "
             "should be or plastic appears where there should be none. Calibrate at /ui/calibrate.html. "
-            "Needs pip install 'pycentauri[vision]'."
+            "Needs pip install 'pycentauri[server]'."
         ),
     ),
     vision_calibration: Annotated[
@@ -837,49 +825,17 @@ def cmd_server(
             help="Save every camera check (picture, overlay, numbers) to this folder, for tuning.",
         ),
     ] = None,
-    obico_url: Annotated[
-        str | None,
+    obico: Annotated[
+        bool,
         typer.Option(
-            "--obico-url",
-            envvar="PYCENTAURI_OBICO_URL",
+            "--obico/--no-obico",
+            envvar="PYCENTAURI_OBICO",
             help=(
-                "Obico's spaghetti detector (its ml_api service, e.g. http://192.168.1.20:3333): "
-                "sends it a snapshot every --obico-interval seconds while printing."
+                "Obico's spaghetti detector, built in (its model, ~200 MB, is downloaded "
+                "once on first use)."
             ),
         ),
-    ] = None,
-    obico_image_base: Annotated[
-        str | None,
-        typer.Option(
-            "--obico-image-base",
-            envvar="PYCENTAURI_OBICO_IMAGE_BASE",
-            help="This server's address as the detector reaches it (default: this computer's LAN address).",
-        ),
-    ] = None,
-    obico_token: Annotated[
-        str | None,
-        typer.Option(
-            "--obico-token",
-            envvar="PYCENTAURI_OBICO_TOKEN",
-            help="The detector's ML_API_TOKEN, if set.",
-        ),
-    ] = None,
-    obico_interval: Annotated[
-        float,
-        typer.Option(
-            "--obico-interval",
-            envvar="PYCENTAURI_OBICO_INTERVAL",
-            help="Seconds between snapshots.",
-        ),
-    ] = 10.0,
-    obico_sensitivity: Annotated[
-        float,
-        typer.Option(
-            "--obico-sensitivity",
-            envvar="PYCENTAURI_OBICO_SENSITIVITY",
-            help="Obico's detective sensitivity: 0.8 low, 1.0 medium, 1.2 high.",
-        ),
-    ] = 1.0,
+    ] = True,
     watchdog_settings: Annotated[
         str,
         typer.Option(
@@ -920,33 +876,21 @@ def cmd_server(
 
     if watchdog_pause and not enable_control:
         _echo_err("--watchdog-pause needs --enable-control: the watchdog will only warn.")
-    if (watchdog or vision or obico_url) and not notify_ntfy:
-        _echo_err("The watchdog without --notify-ntfy only logs its warnings.")
+    if (watchdog or vision or obico) and not notify_ntfy:
+        _echo_err(
+            "Print watchdog: no --notify-ntfy topic, so its warnings only go to this log. "
+            "Settings: /ui/watchdog.html"
+        )
     watchdog_cfg = WatchdogConfig(
         enabled=watchdog, stall_min=max(1.0, watchdog_stall_min), pause=watchdog_pause
     )
-    image_base = obico_image_base or f"http://{_lan_address()}:{port}"
-    if obico_url and bind in ("127.0.0.1", "localhost") and not obico_image_base:
-        _echo_err(
-            "--obico-url with --bind 127.0.0.1: the detector can only fetch snapshots from this "
-            "server if it runs on this computer with host networking. Use --bind 0.0.0.0 or set "
-            "--obico-image-base."
-        )
-    obico_cfg = ObicoConfig(
-        url=obico_url or "",
-        image_base=image_base,
-        token=obico_token or "",
-        interval_s=max(5.0, obico_interval),
-        sensitivity=obico_sensitivity,
-        enabled=bool(obico_url),
-    )
-
+    obico_cfg = ObicoConfig(enabled=obico)
     vision_cfg = None
     try:
         from pycentauri.vision import VisionConfig
     except ImportError as err:
         if vision:
-            _echo_err("Camera check not installed. Install with: pip install 'pycentauri[vision]'")
+            _echo_err("Camera check not installed. Install with: pip install 'pycentauri[server]'")
             raise typer.Exit(code=1) from err
     else:
         vision_cfg = VisionConfig(
@@ -996,10 +940,12 @@ def cmd_vision_check(
         float, typer.Option("--z", help="The nozzle's height when the picture was taken (mm).")
     ],
     head: Annotated[
-        str | None, typer.Option("--head", help="The nozzle's position then, as X,Y,Z.")
+        str | None,
+        typer.Option("--head", help="The printer's position then, as X,Y,Z (Z: the bed's height)."),
     ] = None,
     ref_head: Annotated[
-        str | None, typer.Option("--ref-head", help="The nozzle's position in the reference.")
+        str | None,
+        typer.Option("--ref-head", help="The printer's position in the reference, X,Y,Z."),
     ] = None,
     calibration: Annotated[
         str, typer.Option("--calibration", help="Camera calibration file.")
@@ -1010,9 +956,9 @@ def cmd_vision_check(
 ) -> None:
     """Run the watchdog's camera check offline, on saved pictures (e.g. from --vision-debug)."""
     try:
-        from pycentauri.vision import Camera, check, parse_gcode
+        from pycentauri.vision import Camera, check, load_chamber, parse_gcode
     except ImportError as err:
-        _echo_err("Camera check not installed. Install with: pip install 'pycentauri[vision]'")
+        _echo_err("Camera check not installed. Install with: pip install 'pycentauri[server]'")
         raise typer.Exit(code=1) from err
 
     def xyz(s: str | None) -> tuple[float, float, float] | None:
@@ -1024,7 +970,13 @@ def cmd_vision_check(
     cam = Camera.load(Path(calibration).expanduser())
     with gcode.open(errors="replace") as fh:
         path = parse_gcode(fh)
-    res = check(cam, path, z, frame.read_bytes(), reference.read_bytes(), xyz(head), xyz(ref_head))
+    refs: list[tuple[bytes, Any]] = [(reference.read_bytes(), xyz(ref_head))]
+    chamber = load_chamber(
+        Path(calibration).expanduser()
+    )  # the empty chamber, from the calibration
+    if chamber is not None:
+        refs.append(chamber)
+    res = check(cam, path, z, frame.read_bytes(), refs, xyz(head))
     typer.echo(
         f"expected outline: {res.expected_px} px, missing: {100 * res.missing:.0f} % "
         f"(newest layers {100 * res.top_missing:.0f} %), extra: {100 * res.extra:.2f} % of the bed"
