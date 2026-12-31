@@ -285,6 +285,22 @@ class TemperatureBody(BaseModel):
     chamber: float | None = Field(None, ge=0, le=60)
 
 
+class CalPoint(BaseModel):
+    """A calibration point: printer coordinates (mm) and where it is in the picture (px)."""
+
+    x: float
+    y: float
+    z: float
+    u: float
+    v: float
+
+
+class CalBody(BaseModel):
+    points: list[CalPoint]
+    width: int
+    height: int
+
+
 class RefillBody(BaseModel):
     enabled: bool = Field(..., description="true to enable auto-refill, false to disable.")
 
@@ -385,6 +401,25 @@ async def _update_check_loop(state: _UpdateState) -> None:
         await asyncio.sleep(UPDATE_CHECK_INTERVAL_S)
 
 
+async def _download_gcode(manager: PrinterManager, name: str) -> list[str]:
+    """The job's G-code, from the printer's HTTP download (local storage, then USB)."""
+    import httpx
+
+    last: Exception | None = None
+    for storage in ("local", "u-disk"):
+        url = manager.printer.file_download_url(name, storage)
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10, read=300, write=10, pool=10)
+            ) as c:
+                resp = await c.get(url)
+                resp.raise_for_status()
+                return resp.text.splitlines()
+        except Exception as err:
+            last = err
+    raise RuntimeError(f"could not download {name}: {last!r}")
+
+
 def create_app(
     host: str,
     *,
@@ -395,6 +430,7 @@ def create_app(
     check_updates: bool = False,
     notify: NotifyConfig | None = None,
     watchdog: WatchdogConfig | None = None,
+    vision: Any = None,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -406,6 +442,9 @@ def create_app(
     print ends. ``watchdog`` watches running prints for stalls, temperatures
     off target and error codes, and warns through the same ntfy topic (only
     logs, if none is set); with ``watchdog.pause`` it also pauses the print.
+    ``vision`` (a :class:`pycentauri.vision.VisionConfig`) adds the camera check
+    against the G-code to the watchdog, and the ``/api/vision/*`` endpoints and
+    the calibration page (``/ui/calibrate.html``).
     """
 
     @asynccontextmanager
@@ -453,7 +492,17 @@ def create_app(
                 snapshot=take_snapshot if notify is not None else None,
                 pause=pause_print if (watchdog.pause and enable_control) else None,
             )
+            if vision is not None:
+                from pycentauri.vision import VisionMonitor
+
+                async def fetch_gcode(name: str) -> list[str]:
+                    return await _download_gcode(manager, name)
+
+                dog.vision = VisionMonitor(
+                    vision, snapshot=take_snapshot, fetch_gcode=fetch_gcode, alarm=dog.vision_alarm
+                )
             dog_task = asyncio.create_task(dog.run(manager), name="pycentauri-watchdog")
+        app.state.watchdog = dog
         await manager.start()
         try:
             yield
@@ -550,6 +599,106 @@ def create_app(
             media_type="image/jpeg",
             headers={"Cache-Control": "no-store"},
         )
+
+    if vision is not None:
+        _captures: dict[str, tuple[bytes, list[float] | None]] = {}
+
+        def _vision_cfg_camera() -> Any:
+            from pycentauri.vision import Camera
+
+            try:
+                return Camera.load(vision.calibration)
+            except (OSError, ValueError, KeyError):
+                return None
+
+        @app.get("/api/vision", tags=["vision"])
+        async def vision_info(request: Request) -> dict[str, Any]:
+            """Calibration state and the last camera check."""
+            import json as _json
+
+            cal: dict[str, Any] = {}
+            with contextlib.suppress(OSError, ValueError):
+                cal = _json.loads(vision.calibration.read_text())
+            dog = getattr(request.app.state, "watchdog", None)
+            last = getattr(getattr(dog, "vision", None), "last", None)
+            return {
+                "calibrated": bool(cal.get("P")),
+                "rms_px": cal.get("rms_px"),
+                "calibration_file": str(vision.calibration),
+                "watching": dog is not None and getattr(dog, "vision", None) is not None,
+                "last": None
+                if last is None
+                else {
+                    "expected_px": last.expected_px,
+                    "missing": last.missing,
+                    "top_missing": last.top_missing,
+                    "extra": last.extra,
+                },
+            }
+
+        @app.post("/api/vision/capture", tags=["vision"])
+        async def vision_capture(manager: PrinterManager = Depends(get_manager)) -> dict[str, Any]:
+            """A snapshot together with the nozzle's position, for calibration."""
+            import io as _io
+            import uuid
+
+            from PIL import Image
+
+            try:
+                jpeg = await asyncio.wait_for(manager.printer.snapshot(), timeout=15)
+                st = await manager.printer.status()
+            except Exception as err:
+                raise HTTPException(status_code=502, detail=f"capture failed: {err}") from err
+            coord = list(st.coord) if st.coord else None
+            w, h = Image.open(_io.BytesIO(jpeg)).size
+            cid = uuid.uuid4().hex[:10]
+            _captures[cid] = (jpeg, coord)
+            while len(_captures) > 20:
+                _captures.pop(next(iter(_captures)))
+            return {"id": cid, "coord": coord, "width": w, "height": h}
+
+        @app.get("/api/vision/capture/{cid}", tags=["vision"], response_class=Response)
+        async def vision_capture_image(cid: str) -> Response:
+            if cid not in _captures:
+                raise HTTPException(status_code=404, detail="no such capture")
+            return Response(
+                _captures[cid][0], media_type="image/jpeg", headers={"Cache-Control": "no-store"}
+            )
+
+        @app.post("/api/vision/calibrate", tags=["vision"])
+        async def vision_calibrate(body: CalBody, request: Request) -> dict[str, Any]:
+            """Fit the camera to the clicked points and save it."""
+            from pycentauri.vision import Camera
+
+            try:
+                cam, rms = Camera.calibrate(
+                    [(p.x, p.y, p.z) for p in body.points],
+                    [(p.u, p.v) for p in body.points],
+                    body.width,
+                    body.height,
+                )
+            except ValueError as err:
+                raise HTTPException(status_code=400, detail=str(err)) from err
+            cam.save(vision.calibration, rms)
+            dog = getattr(request.app.state, "watchdog", None)
+            if dog is not None and getattr(dog, "vision", None) is not None:
+                dog.vision.reload()
+            return {"rms_px": rms, "points": len(body.points)}
+
+        @app.get("/api/vision/preview", tags=["vision"], response_class=Response)
+        async def vision_preview(manager: PrinterManager = Depends(get_manager)) -> Response:
+            """A fresh snapshot with the calibrated bed outline and grid drawn on it."""
+            from pycentauri.vision import bed_preview
+
+            cam = _vision_cfg_camera()
+            if cam is None:
+                raise HTTPException(status_code=409, detail="not calibrated yet")
+            try:
+                jpeg = await asyncio.wait_for(manager.printer.snapshot(), timeout=15)
+            except Exception as err:
+                raise HTTPException(status_code=502, detail=f"snapshot failed: {err}") from err
+            pic = await asyncio.to_thread(bed_preview, cam, jpeg)
+            return Response(pic, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/stream", tags=["read"])
     async def stream_endpoint(
@@ -1026,6 +1175,7 @@ def run(
     check_updates: bool = False,
     notify: NotifyConfig | None = None,
     watchdog: WatchdogConfig | None = None,
+    vision: Any = None,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -1049,6 +1199,7 @@ def run(
         check_updates=check_updates,
         notify=notify,
         watchdog=watchdog,
+        vision=vision,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —

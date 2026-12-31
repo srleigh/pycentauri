@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pycentauri - camera calibration</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { padding: 16px; max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 4px 0 12px; }
+    p, li { line-height: 1.45; }
+    ol { padding-left: 24px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+    .cap { border: 1px solid #333; border-radius: 6px; padding: 8px; margin: 10px 0; }
+    .cap img { width: 100%; cursor: crosshair; display: block; }
+    .wrap { position: relative; }
+    .mark { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #ffb347;
+            border-radius: 50%; pointer-events: none; }
+    .mark.bed { border-color: #50e3a4; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    td, th { border-bottom: 1px solid #333; padding: 4px 6px; text-align: left; }
+    button { padding: 6px 12px; }
+    #result { font-weight: bold; }
+    #preview { width: 100%; margin-top: 10px; }
+    .dim { opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <h1>Camera calibration for the print watchdog</h1>
+  <p>The watchdog compares the camera picture with the G-code. For that it needs to know where the camera is.
+     Give it at least six points it can see, <b>not all on the bed</b>: the nozzle tip at a few positions
+     (its coordinates come from the printer) and, if you like, the bed's corners.</p>
+  <ol>
+    <li><b>Nozzle points:</b> move the head with the printer's screen (or pause a print) so it stands still
+        somewhere in view. Press <i>Capture</i>, then click the nozzle tip in the picture. Do this at
+        5-8 places, at different heights: some high above the bed, some low.</li>
+    <li><b>Bed corners (optional):</b> pick a corner below, then click it in any picture. Jog to X0 Y0 once on
+        the printer's screen to see which corner that is.</li>
+    <li>Press <i>Calibrate</i>. Under 3 px is good. Then <i>Check</i> draws the bed's outline and a grid
+        on a fresh picture: it should sit on the bed.</li>
+  </ol>
+
+  <div class="row">
+    <button id="capture">Capture</button>
+    <label>Next click marks:
+      <select id="mode">
+        <option value="nozzle">the nozzle tip (this picture's position)</option>
+        <option value="0,0">bed corner X0 Y0</option>
+        <option value="256,0">bed corner X256 Y0</option>
+        <option value="256,256">bed corner X256 Y256</option>
+        <option value="0,256">bed corner X0 Y256</option>
+      </select>
+    </label>
+    <span id="state" class="dim"></span>
+  </div>
+
+  <table>
+    <thead><tr><th>#</th><th>what</th><th>x, y, z (mm)</th><th>picture (px)</th><th></th></tr></thead>
+    <tbody id="points"></tbody>
+  </table>
+
+  <div class="row">
+    <button id="calibrate">Calibrate</button>
+    <button id="check">Check</button>
+    <span id="result"></span>
+  </div>
+  <img id="preview" alt="" hidden>
+  <div id="captures"></div>
+
+<script>
+const points = [];      // {what, x, y, z, u, v, cap}
+let size = null;        // the camera picture's size
+
+const $ = (id) => document.getElementById(id);
+
+async function info() {
+  try {
+    const r = await (await fetch("../api/vision")).json();
+    $("state").textContent = r.calibrated
+      ? `calibrated (${(r.rms_px ?? 0).toFixed(1)} px)` + (r.watching ? ", watching prints" : "")
+      : "not calibrated yet";
+  } catch (e) { $("state").textContent = "vision is not enabled on this server"; }
+}
+
+function render() {
+  const tb = $("points");
+  tb.innerHTML = "";
+  points.forEach((p, i) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${i + 1}</td><td>${p.what}</td><td>${p.x.toFixed(1)}, ${p.y.toFixed(1)}, ${p.z.toFixed(1)}</td>` +
+      `<td>${p.u.toFixed(0)}, ${p.v.toFixed(0)}</td><td><button data-i="${i}">remove</button></td>`;
+    tb.appendChild(tr);
+  });
+  tb.querySelectorAll("button").forEach((b) => b.onclick = () => { points.splice(+b.dataset.i, 1); drawMarks(); render(); });
+  drawMarks();
+}
+
+function drawMarks() {
+  document.querySelectorAll(".mark").forEach((m) => m.remove());
+  for (const p of points) {
+    const img = document.querySelector(`img[data-cap="${p.cap}"]`);
+    if (!img) continue;
+    const m = document.createElement("div");
+    m.className = "mark" + (p.what === "nozzle" ? "" : " bed");
+    m.style.left = (100 * p.u / img.naturalWidth) + "%";
+    m.style.top = (100 * p.v / img.naturalHeight) + "%";
+    img.parentElement.appendChild(m);
+  }
+}
+
+$("capture").onclick = async () => {
+  $("capture").disabled = true;
+  try {
+    const r = await fetch("../api/vision/capture", { method: "POST" });
+    if (!r.ok) throw new Error((await r.json()).detail);
+    const c = await r.json();
+    size = { width: c.width, height: c.height };
+    const box = document.createElement("div");
+    box.className = "cap";
+    const pos = c.coord ? `nozzle at X${c.coord[0].toFixed(1)} Y${c.coord[1].toFixed(1)} Z${c.coord[2].toFixed(1)}` : "no nozzle position reported";
+    box.innerHTML = `<div class="dim">${pos}</div><div class="wrap"><img data-cap="${c.id}" src="../api/vision/capture/${c.id}"></div>`;
+    $("captures").prepend(box);
+    const img = box.querySelector("img");
+    img.onclick = (ev) => {
+      const rect = img.getBoundingClientRect();
+      const u = (ev.clientX - rect.left) * img.naturalWidth / rect.width;
+      const v = (ev.clientY - rect.top) * img.naturalHeight / rect.height;
+      const mode = $("mode").value;
+      if (mode === "nozzle") {
+        if (!c.coord) { alert("This picture has no nozzle position."); return; }
+        const i = points.findIndex((p) => p.cap === c.id && p.what === "nozzle");
+        if (i >= 0) points.splice(i, 1);
+        points.push({ what: "nozzle", x: c.coord[0], y: c.coord[1], z: c.coord[2], u, v, cap: c.id });
+      } else {
+        const [x, y] = mode.split(",").map(Number);
+        const i = points.findIndex((p) => p.what === "corner " + mode);
+        if (i >= 0) points.splice(i, 1);
+        points.push({ what: "corner " + mode, x, y, z: 0, u, v, cap: c.id });
+      }
+      render();
+    };
+  } catch (e) { alert("Capture failed: " + e.message); }
+  $("capture").disabled = false;
+};
+
+$("calibrate").onclick = async () => {
+  if (!size || points.length < 6) { $("result").textContent = "Need at least 6 points."; return; }
+  const r = await fetch("../api/vision/calibrate", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ points: points.map(({ x, y, z, u, v }) => ({ x, y, z, u, v })), ...size }),
+  });
+  const j = await r.json();
+  $("result").textContent = r.ok ? `Calibrated: ${j.rms_px.toFixed(1)} px RMS from ${j.points} points.` : j.detail;
+  info();
+};
+
+$("check").onclick = () => {
+  const img = $("preview");
+  img.hidden = false;
+  img.src = "../api/vision/preview?t=" + Date.now();
+};
+
+info();
+</script>
+</body>
+</html>

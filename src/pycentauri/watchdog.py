@@ -116,6 +116,7 @@ class PrintWatchdog:
         self._nozzle = _Heater(self.config.nozzle_tolerance_c)
         self._bed = _Heater(self.config.bed_tolerance_c)
         self._tasks: set[asyncio.Task[None]] = set()
+        self.vision: Any = None  # a pycentauri.vision.VisionMonitor, fed the same status updates
 
     # ------------------------------------------------------------------ status
     def observe(self, st: Any) -> None:
@@ -123,6 +124,11 @@ class PrintWatchdog:
         code = getattr(st, "print_status", None)
         if code is None:
             return
+        if self.vision is not None:
+            try:
+                self.vision.observe(st)
+            except Exception as err:  # the camera check must never stop the watchdog
+                log.debug("vision observe failed: %r", err)
         t = self._now()
         dt = 0.0 if self._last_t is None else max(0.0, t - self._last_t)
         self._last_t = t
@@ -186,14 +192,14 @@ class PrintWatchdog:
                     )
 
         # error codes reported while running
-        err = getattr(info, "err_num", None) if info is not None else None
-        if err:
-            if f"err{err}" not in job.alarmed:
+        errno = getattr(info, "err_num", None) if info is not None else None
+        if errno:
+            if f"err{errno}" not in job.alarmed:
                 self._alarm(
                     job,
-                    f"err{err}",
+                    f"err{errno}",
                     "Print problem: printer error",
-                    f"{job.name}: the printer reports error code {err}.",
+                    f"{job.name}: the printer reports error code {errno}.",
                 )
         else:
             job.alarmed = {a for a in job.alarmed if not a.startswith("err")}
@@ -206,14 +212,21 @@ class PrintWatchdog:
         return limit
 
     # ------------------------------------------------------------------ alarms
-    def _alarm(self, job: _Job, kind: str, title: str, body: str) -> None:
+    def vision_alarm(self, kind: str, title: str, body: str, picture: bytes | None) -> None:
+        """An alarm from the camera check (once per print and kind), with its overlay picture."""
+        if self._job is not None and kind not in self._job.alarmed:
+            self._alarm(self._job, kind, title, body, picture)
+
+    def _alarm(
+        self, job: _Job, kind: str, title: str, body: str, picture: bytes | None = None
+    ) -> None:
         job.alarmed.add(kind)
         log.warning("watchdog: %s: %s", title, body)
-        task = asyncio.create_task(self._raise(title, body), name="pycentauri-watchdog")
+        task = asyncio.create_task(self._raise(title, body, picture), name="pycentauri-watchdog")
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _raise(self, title: str, body: str) -> None:
+    async def _raise(self, title: str, body: str, picture: bytes | None = None) -> None:
         if self.config.pause and self._pause is not None:
             try:
                 await self._pause()
@@ -221,8 +234,7 @@ class PrintWatchdog:
             except Exception as err:
                 log.warning("watchdog could not pause the print: %r", err)
                 body += " Pausing it failed."
-        picture = None
-        if self._snapshot is not None:
+        if picture is None and self._snapshot is not None:
             try:
                 picture = await self._snapshot()
             except Exception as err:

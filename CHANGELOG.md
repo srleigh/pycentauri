@@ -15,6 +15,20 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   its target (15 / 10 °C for 3 min, after reaching it), or when the printer
   reports an error code. Once per print per kind, re-armed when it clears.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
+- **Camera check against the G-code** (`--vision` with `--watchdog`, extra
+  `pycentauri[vision]`: numpy, Pillow). The job's G-code is read from the
+  printer; every `--vision-interval` s (default 60) the part's outline at the
+  current height is projected into the webcam picture and compared with a
+  picture of the empty bed taken at the start: warns when the outline, or its
+  newest layers, isn't seen (part off the bed, shifted, stopped growing), or new
+  material appears away from the part (spaghetti). Three bad checks in a row;
+  the overlay picture goes with the warning. Camera calibration page at
+  `/ui/calibrate.html` (nozzle tip at known positions and the bed's corners,
+  direct linear transform), endpoints `/api/vision`, `/api/vision/capture`,
+  `/api/vision/calibrate`, `/api/vision/preview`. `--vision-debug` saves every
+  check; `centauri vision-check` re-runs one offline.
+- mypy reads numpy's and rpds's stubs as Any: their newest versions use syntax
+  only Python 3.12 accepts, which broke `mypy src` with the 3.10 target.
 - **ntfy messages can carry a picture**: `Message(attachment=...)` is sent as
   the request body with the text in the `Message` header; non-ASCII titles
   and messages are encoded (RFC 2047) so they arrive intact.

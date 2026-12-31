@@ -793,6 +793,38 @@ def cmd_server(
         envvar="PYCENTAURI_WATCHDOG_PAUSE",
         help="Also pause the print when the watchdog warns (needs --enable-control).",
     ),
+    vision: bool = typer.Option(
+        False,
+        "--vision/--no-vision",
+        envvar="PYCENTAURI_VISION",
+        help=(
+            "Camera check against the G-code (with --watchdog): warns when the part isn't where it "
+            "should be or plastic appears where there should be none. Calibrate at /ui/calibrate.html. "
+            "Needs pip install 'pycentauri[vision]'."
+        ),
+    ),
+    vision_calibration: Annotated[
+        str,
+        typer.Option(
+            "--vision-calibration",
+            envvar="PYCENTAURI_VISION_CALIBRATION",
+            help="Where the camera calibration is kept.",
+        ),
+    ] = "~/.config/pycentauri/vision-calibration.json",
+    vision_interval: float = typer.Option(
+        60.0,
+        "--vision-interval",
+        envvar="PYCENTAURI_VISION_INTERVAL",
+        help="Seconds between camera checks.",
+    ),
+    vision_debug: Annotated[
+        str | None,
+        typer.Option(
+            "--vision-debug",
+            envvar="PYCENTAURI_VISION_DEBUG",
+            help="Save every camera check (picture, overlay, numbers) to this folder, for tuning.",
+        ),
+    ] = None,
 ) -> None:
     """Run the HTTP + SSE server (requires `pip install 'pycentauri[server]'`)."""
     try:
@@ -827,6 +859,21 @@ def cmd_server(
             _echo_err("--watchdog without --notify-ntfy only logs its warnings.")
         watchdog_cfg = WatchdogConfig(stall_min=max(1.0, watchdog_stall_min), pause=watchdog_pause)
 
+    vision_cfg = None
+    if vision:
+        try:
+            from pycentauri.vision import VisionConfig
+        except ImportError as err:
+            _echo_err("Camera check not installed. Install with: pip install 'pycentauri[vision]'")
+            raise typer.Exit(code=1) from err
+        if not watchdog:
+            _echo_err("--vision without --watchdog: calibration only, prints aren't checked.")
+        vision_cfg = VisionConfig(
+            calibration=Path(vision_calibration).expanduser(),
+            interval_s=max(10.0, vision_interval),
+            debug_dir=Path(vision_debug).expanduser() if vision_debug else None,
+        )
+
     rtsp_cfg = None
     if rtsp:
         from pycentauri.rtsp import RtspConfig
@@ -852,7 +899,55 @@ def cmd_server(
         check_updates=check_updates,
         notify=notify_cfg,
         watchdog=watchdog_cfg,
+        vision=vision_cfg,
     )
+
+
+@app.command("vision-check")
+def cmd_vision_check(
+    gcode: Annotated[Path, typer.Argument(help="The print's G-code file.")],
+    frame: Annotated[Path, typer.Argument(help="A camera picture taken during the print.")],
+    reference: Annotated[Path, typer.Argument(help="A picture of the empty bed (same print).")],
+    z: Annotated[
+        float, typer.Option("--z", help="The nozzle's height when the picture was taken (mm).")
+    ],
+    head: Annotated[
+        str | None, typer.Option("--head", help="The nozzle's position then, as X,Y,Z.")
+    ] = None,
+    ref_head: Annotated[
+        str | None, typer.Option("--ref-head", help="The nozzle's position in the reference.")
+    ] = None,
+    calibration: Annotated[
+        str, typer.Option("--calibration", help="Camera calibration file.")
+    ] = "~/.config/pycentauri/vision-calibration.json",
+    out: Annotated[
+        Path | None, typer.Option("--out", "-o", help="Write the overlay picture here.")
+    ] = None,
+) -> None:
+    """Run the watchdog's camera check offline, on saved pictures (e.g. from --vision-debug)."""
+    try:
+        from pycentauri.vision import Camera, check, parse_gcode
+    except ImportError as err:
+        _echo_err("Camera check not installed. Install with: pip install 'pycentauri[vision]'")
+        raise typer.Exit(code=1) from err
+
+    def xyz(s: str | None) -> tuple[float, float, float] | None:
+        if not s:
+            return None
+        a, b, c = (float(v) for v in s.split(","))
+        return a, b, c
+
+    cam = Camera.load(Path(calibration).expanduser())
+    with gcode.open(errors="replace") as fh:
+        path = parse_gcode(fh)
+    res = check(cam, path, z, frame.read_bytes(), reference.read_bytes(), xyz(head), xyz(ref_head))
+    typer.echo(
+        f"expected outline: {res.expected_px} px, missing: {100 * res.missing:.0f} % "
+        f"(newest layers {100 * res.top_missing:.0f} %), extra: {100 * res.extra:.2f} % of the bed"
+    )
+    if out is not None:
+        out.write_bytes(res.overlay)
+        typer.echo(f"overlay: {out}")
 
 
 @app.command("rtsp")

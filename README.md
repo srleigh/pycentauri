@@ -273,7 +273,43 @@ It warns through the `--notify-ntfy` topic, with a camera snapshot attached
 Each warning comes once per print and re-arms when the problem clears. With
 `--watchdog-pause` (needs `--enable-control`) the watchdog also pauses the
 print, so you can look before deciding to resume or stop. It can't see a part
-that has come off the bed while the printer carries on: that needs the camera.
+that has come off the bed while the printer carries on: for that, add the
+camera check.
+
+**Camera check** (`--vision`, with `--watchdog`; `pip install "pycentauri[vision]"`):
+the printer knows from the G-code exactly what should be on the bed at every
+moment, so the watchdog draws the part's outline at the current height into
+the webcam picture and compares it with what the camera sees, against a picture
+of the empty bed it takes when the print starts. Every `--vision-interval`
+seconds (default 60) while printing, from 2 mm up:
+
+- **part not where it should be:** most of the outline, or its newest layers
+  (the top 5 mm, or 15 % of the height), shows nothing new. A part that has come
+  off the bed, fallen over, shifted or stopped growing;
+- **plastic where there should be none:** new material away from the part over
+  more than 2 % of the bed. Spaghetti, a blob, a loose part.
+
+Three bad checks in a row raise a warning (and pause, with `--watchdog-pause`),
+with the snapshot attached and the expected outline drawn on it: green where the
+part is seen, red where it's missing, magenta for material where none should be.
+The print head and the gantry are left out of the comparison.
+
+It needs to know where the camera is: open `/ui/calibrate.html`, capture the
+nozzle standing still at 5-8 places at different heights (jog it from the
+printer's screen) and click its tip in each picture, optionally also the bed's
+corners, then *Calibrate* and *Check*. The calibration is kept in
+`--vision-calibration` (default `~/.config/pycentauri/vision-calibration.json`).
+Keep the chamber light on during prints: the check compares pictures.
+
+To tune it, `--vision-debug <folder>` saves every check (picture, overlay,
+numbers), and `centauri vision-check <gcode> <frame> <reference> --z <mm>
+--head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs a check on saved pictures.
+
+```sh
+centauri server --host 192.168.1.189 --access-code Ab3dEf --enable-control \
+                --notify-ntfy https://ntfy.sh/<secret-topic> \
+                --watchdog --watchdog-pause --vision --vision-debug ~/watchdog-pictures
+```
 
 The server holds a single long-lived connection to the printer
 (WebSocket for CC1, MQTT for CC2) with automatic reconnect and

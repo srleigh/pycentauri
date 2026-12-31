@@ -420,3 +420,60 @@ async def test_start_print_request_body_validation(monkeypatch: pytest.MonkeyPat
         r = await client.post("/print/start", json={"filename": "cube.gcode"})
         assert r.status_code == 200
     await server.stop()
+
+
+async def test_vision_endpoints_calibrate_and_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pytest.importorskip("numpy")
+    from pycentauri.vision import VisionConfig
+    from pycentauri.watchdog import WatchdogConfig
+    from tests.test_vision import CAM, H, W
+
+    server = _FakePrinter()
+    await server.start()
+    monkeypatch.setattr("pycentauri.client.WS_PORT", server.port)
+    cal = tmp_path / "cal.json"
+    app = server_module.create_app(
+        "127.0.0.1",
+        mainboard_id=MAINBOARD,
+        watchdog=WatchdogConfig(),
+        vision=VisionConfig(calibration=cal),
+    )
+    async with app.router.lifespan_context(app), await _asgi_client(app) as client:
+        r = await client.get("/api/vision")
+        assert (
+            r.status_code == 200
+            and r.json()["calibrated"] is False
+            and r.json()["watching"] is True
+        )
+        r = await client.get("/ui/calibrate.html")
+        assert r.status_code == 200 and "Camera calibration" in r.text
+        world = [
+            (0, 0, 0),
+            (256, 0, 0),
+            (256, 256, 0),
+            (0, 256, 0),
+            (60, 80, 120),
+            (200, 40, 60),
+            (128, 200, 180),
+        ]
+        uv = CAM.project(__import__("numpy").array(world, dtype=float))
+        pts = [
+            {"x": x, "y": y, "z": z, "u": u, "v": v}
+            for (x, y, z), (u, v) in zip(world, uv.tolist(), strict=True)
+        ]
+        r = await client.post(
+            "/api/vision/calibrate", json={"points": pts, "width": W, "height": H}
+        )
+        assert r.status_code == 200 and r.json()["rms_px"] < 0.1
+        assert cal.exists()
+        r = await client.get("/api/vision")
+        assert r.json()["calibrated"] is True
+        r = await client.post(
+            "/api/vision/calibrate", json={"points": pts[:4], "width": W, "height": H}
+        )
+        assert r.status_code == 400
+        r = await client.get("/openapi.json")
+        assert r.status_code == 200 and "/api/vision/calibrate" in r.json()["paths"]
+    await server.stop()
