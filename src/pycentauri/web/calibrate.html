@@ -29,6 +29,7 @@
     details { margin-top: 18px; border-top: 1px solid #333; padding-top: 10px; }
     summary { cursor: pointer; opacity: 0.8; }
     #auto { font-weight: 600; }
+    #auto-log { font-size: 11px; max-height: 320px; overflow: auto; background: #111; padding: 8px; border-radius: 4px; white-space: pre-wrap; }
     .dim { opacity: 0.7; }
     select { background: #16181c; color: inherit; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font: inherit; }
   </style>
@@ -48,6 +49,7 @@
     </div>
     <div class="bar" id="auto-bar" hidden><div></div></div>
     <div id="auto-step" class="dim"></div>
+    <details id="auto-log-box" hidden><summary>What the printer was asked and did</summary><pre id="auto-log"></pre></details>
   </div>
   <img id="preview" alt="" hidden>
 
@@ -210,6 +212,11 @@ async function autoStatus() {
     $("auto").disabled = true;
     $("auto-state").textContent = "The server needs --enable-control to move the printer: start it with that, or calibrate by hand below.";
     return;
+  }
+  if (j.log && j.log.length) {
+    $("auto-log-box").hidden = false;
+    $("auto-log").textContent = j.log.join("\n");
+    if (j.state === "failed") $("auto-log-box").open = true;   // on a failure: the whole log, open
   }
   if (j.state === "running") {
     $("auto").disabled = true;

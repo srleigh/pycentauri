@@ -23,6 +23,13 @@ without a version bump.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **Automatic calibration: checked moves and a log.** "the printer didn't reach Z230" in
+  the field (it stopped at Z 35). Each move now goes in pieces, each checked against
+  where the printer really got to: a shorter move shows a per-command limit, used
+  from then on; an axis that doesn't move stops the run with a clear message. Every
+  command and position is logged; the calibration page shows the whole log (open on a
+  failure) and it's in the pictures zip. The fit uses the 40 longest tracks, 8 points
+  each (21 s instead of 140 s, same accuracy).
 - **Automatic calibration: any camera resolution, the plate followed in 5 mm steps.**
   "couldn't follow any spot on the bed" in the field: the pictures are now worked on
   at 640 px wide (results scaled back), so a spot's move between pictures stays within

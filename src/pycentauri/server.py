@@ -1018,6 +1018,7 @@ def create_app(
                 "total": p.total,
                 "error": p.error,
                 "result": p.result,
+                "log": p.log[-300:],
             }
 
         @app.get("/api/vision/autocalibrate/pictures", tags=["vision"], response_class=Response)
@@ -1027,7 +1028,11 @@ def create_app(
             import zipfile
 
             d = paths.data_dir() / "autocal"
-            files = sorted(d.glob("*.jpg")) + sorted(d.glob("*.json")) if d.is_dir() else []
+            files = (
+                sorted(d.glob("*.jpg")) + sorted(d.glob("*.json")) + sorted(d.glob("*.txt"))
+                if d.is_dir()
+                else []
+            )
             if not files:
                 raise HTTPException(status_code=404, detail="no pictures from a calibration yet")
             buf = _io.BytesIO()

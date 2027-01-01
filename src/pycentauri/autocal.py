@@ -54,6 +54,7 @@ BED_ZS = [
 WORK_W = 640  # pictures are worked on at this width (any camera resolution behaves alike)
 IDLE_CODES = {0, 8, 9}
 MAX_STEP = 50.0  # mm per move command
+MAX_TRACKS, POINTS_PER_TRACK = 40, 8  # used in the fit
 
 
 def _gray(jpeg: bytes) -> tuple[Array, Array]:
@@ -376,6 +377,7 @@ class Progress:
     total: int = 0
     error: str | None = None
     result: dict[str, Any] = field(default_factory=dict)
+    log: list[str] = field(default_factory=list)  # what the printer was asked and did
 
 
 class AutoCalibrator:
@@ -395,6 +397,8 @@ class AutoCalibrator:
         self._printer = printer
         self._save = save
         self._keep = keep_dir  # the last run's pictures go here, for a closer look
+        self._lines: list[str] = []
+        self._limits: dict[str, float] = {}
         self._gap = min_interval_s  # the CC2 drops answers to rapid requests
         self._settle = settle_s
         self._sleep = sleep
@@ -428,18 +432,6 @@ class AutoCalibrator:
                 await self._sleep(3.0)
         raise RuntimeError("the printer stayed busy for 3 minutes")
 
-    async def _move(self, axis: str, step: float) -> None:
-        """Move in steps of at most MAX_STEP mm (the firmware may limit one move, like its jog buttons)."""
-        left = step
-        while abs(left) > 0.005:
-            part = max(-MAX_STEP, min(MAX_STEP, left))
-
-            async def call(p: float = part) -> Any:
-                return await self._printer().move_axes(axis, p)
-
-            await self._busy_retry(call)
-            left -= part
-
     async def _wait_idle(self, timeout_s: float = 240.0) -> None:
         """Wait until the printer is idle (machine_status 1, where reported) and still."""
         last = None
@@ -455,19 +447,87 @@ class AutoCalibrator:
             waited += self._settle + 1.0 + self._gap
         raise RuntimeError("the printer didn't come to rest after homing")
 
+    def _log(self, text: str) -> None:
+        """What the printer was asked and did: kept with the pictures (log.txt), for a closer look."""
+        line = f"{time.strftime('%H:%M:%S')} {text}"
+        log.info("auto-calibration: %s", text)
+        self._lines.append(line)
+        self.progress.log.append(line)
+        if self._keep is not None:
+            try:
+                with open(self._keep / "log.txt", "a") as fh:
+                    fh.write(line + "\n")
+            except OSError:
+                pass
+
+    async def _settled(self, timeout_s: float = 180.0) -> tuple[float, float, float]:
+        """The position once it stops changing (two readings alike, idle where reported)."""
+        last = None
+        t0 = time.monotonic()
+        waited = 0.0
+        for _ in range(400):
+            st = await self._req(lambda: self._printer().status())
+            c = st.coord
+            if not c or len(c) < 3:
+                raise RuntimeError("the printer doesn't report its position")
+            pos = (float(c[0]), float(c[1]), float(c[2]))
+            ms = ((getattr(st, "raw", None) or {}).get("machine_status") or {}).get("status")
+            if (
+                last is not None
+                and max(abs(a - b) for a, b in zip(pos, last, strict=True)) < 0.02
+                and ms in (None, 1)
+            ):
+                return pos
+            last = pos
+            await self._sleep(self._settle)
+            waited += self._settle + self._gap
+            if waited > timeout_s or (self._gap and time.monotonic() - t0 > timeout_s):
+                return pos
+        return pos
+
+    async def _move_to(self, axis: str, target: float) -> tuple[float, float, float]:
+        """Move one axis to ``target`` in pieces, each checked: how far it really went shows
+        a per-command limit (then used for the rest), or an axis that doesn't move."""
+        i = "XYZ".index(axis)
+        pos = await self._settled()
+        limit = self._limits.get(axis, MAX_STEP)
+        stuck = 0
+        while abs(target - pos[i]) > 0.3:
+            step = max(-limit, min(limit, target - pos[i]))
+
+            async def call(s: float = step) -> Any:
+                return await self._printer().move_axes(axis, s)
+
+            await self._busy_retry(call)
+            new = await self._settled()
+            moved = new[i] - pos[i]
+            self._log(
+                f"move {axis} {step:+.2f}: {axis} {pos[i]:.2f} -> {new[i]:.2f} (moved {moved:+.2f})"
+            )
+            if abs(moved) < 0.05:
+                stuck += 1
+                if stuck >= 2:
+                    raise RuntimeError(
+                        f"the printer doesn't move its {axis} axis (asked for {step:+.1f} mm twice, it stays "
+                        f"at {new[i]:.1f}). The pictures link has a log of what it did."
+                    )
+            else:
+                stuck = 0
+                if abs(moved) < 0.9 * abs(step):  # it went less far: a limit per command
+                    limit = max(1.0, float(int(abs(moved))))
+                    self._limits[axis] = limit
+                    self._log(f"{axis}: at most {limit:.0f} mm per command from now on")
+            pos = new
+        return pos
+
     async def _goto(
         self, x: float | None = None, y: float | None = None, z: float | None = None
     ) -> tuple[float, ...]:
-        pos = await self._position()
-        for axis, i, target in (("Z", 2, z), ("X", 0, x), ("Y", 1, y)):
-            if target is not None and abs(pos[i] - target) > 0.05:
-                await self._move(axis, target - pos[i])
-        for _ in range(60):  # wait until it's there and still
-            await self._sleep(self._settle)
-            pos = await self._position()
-            if all(t is None or abs(pos[i] - t) < 0.6 for i, t in ((0, x), (1, y), (2, z))):
-                return pos
-        raise RuntimeError(f"the printer didn't reach X{x} Y{y} Z{z} (it's at {pos})")
+        pos: tuple[float, ...] = await self._settled()
+        for axis, target in (("Z", z), ("X", x), ("Y", y)):
+            if target is not None and abs(pos["XYZ".index(axis)] - target) > 0.3:
+                pos = await self._move_to(axis, target)
+        return pos
 
     async def _picture(self) -> bytes:
         await self._sleep(self._settle)
@@ -476,7 +536,7 @@ class AutoCalibrator:
     def _step(self, text: str) -> None:
         self.progress.step = text
         self.progress.done += 1
-        log.info("auto-calibration: %s", text)
+        self._log(text)
 
     async def run(self) -> Progress:
         p = self.progress = Progress(state="running", total=3 + len(HEAD_GRID) + len(BED_ZS) + 1)
@@ -487,11 +547,13 @@ class AutoCalibrator:
                 raise RuntimeError("the printer is busy: calibrate when nothing is printing")
             self._step("turning the light on and homing")
             await self._req(lambda: self._printer().set_light(True))
+            self._keep_start()
+            self._log("homing")
             await self._busy_retry(lambda: self._printer().home_axes())
             await self._wait_idle()
+            self._log(f"homed: at {await self._settled()}")
             await self._goto(z=HEAD_STAGE_Z)
             self._step("lowering the bed")
-            self._keep_start()
             heads: list[tuple[bytes, tuple[float, ...]]] = []
             for i, (x, y) in enumerate(HEAD_GRID):
                 pos = await self._goto(x=x, y=y)
@@ -516,6 +578,7 @@ class AutoCalibrator:
             p.done, p.state = p.total, "done"
         except Exception as err:
             log.warning("auto-calibration failed: %r", err)
+            self._log(f"FAILED: {err}")
             p.state, p.error = "failed", str(err) or repr(err)
         return p
 
@@ -525,7 +588,7 @@ class AutoCalibrator:
         try:
             self._keep.mkdir(parents=True, exist_ok=True)
             for f in self._keep.glob("*"):
-                if f.suffix in (".jpg", ".json"):
+                if f.suffix in (".jpg", ".json", ".txt"):
                     f.unlink()
         except OSError as err:
             log.debug("auto-calibration: can't keep pictures: %r", err)
@@ -559,7 +622,12 @@ class AutoCalibrator:
                 f"(the longest through {stats.get('longest', 0)} of {len(beds)}), "
                 f"{stats.get('moving', 0)} of them moving with the bed. Is the light on and the plate in view?"
             )
-        for name, tr in tracks.items():
-            obs += [CalObs(u, v, bed_z=z, mark=name) for u, v, z in tr]
+        # the 40 longest tracks, 8 points each at most: plenty for the fit, and its cost grows
+        # quickly with every spot (each has its own unknown place on the bed)
+        for name, tr in sorted(tracks.items(), key=lambda kv: -len(kv[1]))[:MAX_TRACKS]:
+            idx = np.unique(
+                np.linspace(0, len(tr) - 1, min(len(tr), POINTS_PER_TRACK)).round().astype(int)
+            )
+            obs += [CalObs(tr[i][0], tr[i][1], bed_z=tr[i][2], mark=name) for i in idx]
         cam, rms, kept = solve(obs, w, h)
         return cam, rms, kept

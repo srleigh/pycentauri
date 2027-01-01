@@ -16,7 +16,11 @@ from tests.test_vision import CAM, TEST_PTS, scene
 class SimPrinter:
     """Moves when told (after homing), reports where it is, takes pictures of the scene."""
 
-    def __init__(self, status: int = 0, upscale: int = 1) -> None:
+    def __init__(
+        self, status: int = 0, upscale: int = 1, clamp: float = 1e9, stuck: str = ""
+    ) -> None:
+        self.clamp = clamp  # moves at most this far per command, silently (some firmware)
+        self.stuck = stuck  # an axis that doesn't move at all
         self.upscale = upscale  # a camera with bigger pictures than the test scene's
         self.pos = [0.0, 0.0, 0.0]
         self.homed = False
@@ -41,6 +45,9 @@ class SimPrinter:
         if abs(step) > 50.0 + 1e-9:
             raise RuntimeError("error_code=1003")  # at most 50 mm per move here
         i = "XYZ".index(axis)
+        if axis in self.stuck:
+            return
+        step = max(-self.clamp, min(self.clamp, step))
         self.pos[i] = min(256.0, max(0.0, self.pos[i] + step))
         self.moves.append((axis, step))
 
@@ -161,3 +168,31 @@ async def test_a_camera_with_bigger_pictures_works_the_same(tmp_path: Any) -> No
         and "head_0.json" in names
         and len([n for n in names if n.startswith("bed_")]) == 2 * len(autocal.BED_ZS)
     )
+
+
+async def test_moves_learn_a_limit_per_command_and_a_stuck_axis_fails_clearly(
+    tmp_path: Any,
+) -> None:
+    printer = SimPrinter(clamp=10.0)
+    cal = AutoCalibrator(
+        lambda: printer,
+        save=lambda *a: None,
+        min_interval_s=0,
+        settle_s=0,
+        sleep=nosleep,
+        keep_dir=tmp_path,
+    )
+    cal._keep_start()
+    await cal._busy_retry(printer.home_axes)
+    pos = await cal._goto(z=230.0, x=128.0)
+    assert abs(pos[2] - 230.0) < 0.3 and abs(pos[0] - 128.0) < 0.3
+    assert cal._limits == {"Z": 10.0, "X": 10.0}  # learned from the first piece of each axis
+    assert "at most 10 mm per command" in (tmp_path / "log.txt").read_text()
+
+    stuck = SimPrinter(stuck="Z")
+    cal2 = AutoCalibrator(
+        lambda: stuck, save=lambda *a: None, min_interval_s=0, settle_s=0, sleep=nosleep
+    )
+    stuck.homed = True
+    with pytest.raises(RuntimeError, match="doesn't move its Z axis"):
+        await cal2._goto(z=230.0)
