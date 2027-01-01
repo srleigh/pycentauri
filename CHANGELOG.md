@@ -17,6 +17,14 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **Fix: automatic calibration's moves** ("CC2 method 1027 returned error_code=1009").
+  1009 is "printer is busy": homing returns when accepted, and the first move came
+  while it still ran. The routine now waits for the printer to come to rest after
+  homing, retries a command refused as busy (3 s apart, up to 3 minutes), and
+  moves at most 50 mm per command. The move and home commands now send ELEGOO's
+  own parameters (from its elegoo-link SDK): `{"axes": "z", "distance": mm}` and
+  `{"homed_axes": "xyz"}`; the old `{"axis", "step"}` would have been refused as
+  an invalid parameter (1003). docs/PROTOCOL.md corrected (1003, 1009).
 - **Filament left per CANVAS roll** (`--filament`, on by default): the grams a
   print needs per colour and roll are read from its G-code (`; filament used
   [g]`, `CANVAS_SET_COLOR_TABLE`, else the active roll); a warning (ntfy) when a

@@ -47,6 +47,7 @@ HEAD_STAGE_Z = 230.0  # the bed this far down while the head is photographed
 PARK = (250.0, 250.0)  # the head's place while the bed moves
 BED_ZS = [10.0 + 10.0 * i for i in range(20)]  # 10 .. 200 mm
 IDLE_CODES = {0, 8, 9}
+MAX_STEP = 50.0  # mm per move command
 
 
 def _gray(jpeg: bytes) -> tuple[Array, Array]:
@@ -378,11 +379,43 @@ class AutoCalibrator:
             raise RuntimeError("the printer doesn't report its position")
         return float(c[0]), float(c[1]), float(c[2])
 
-    async def _move(self, axis: str, step: float) -> None:
-        async def call() -> Any:
-            return await self._printer().move_axes(axis, step)
+    async def _busy_retry(self, call: Callable[[], Awaitable[Any]]) -> Any:
+        """A command the printer may refuse with 1009 (busy: still homing or moving): retry."""
+        for _ in range(60):
+            try:
+                return await self._req(call)
+            except Exception as err:
+                if "error_code=1009" not in str(err):
+                    raise
+                await self._sleep(3.0)
+        raise RuntimeError("the printer stayed busy for 3 minutes")
 
-        await self._req(call)
+    async def _move(self, axis: str, step: float) -> None:
+        """Move in steps of at most MAX_STEP mm (the firmware may limit one move, like its jog buttons)."""
+        left = step
+        while abs(left) > 0.005:
+            part = max(-MAX_STEP, min(MAX_STEP, left))
+
+            async def call(p: float = part) -> Any:
+                return await self._printer().move_axes(axis, p)
+
+            await self._busy_retry(call)
+            left -= part
+
+    async def _wait_idle(self, timeout_s: float = 240.0) -> None:
+        """Wait until the printer is idle (machine_status 1, where reported) and still."""
+        last = None
+        waited = 0.0
+        while waited < timeout_s:
+            st = await self._req(lambda: self._printer().status())
+            ms = ((getattr(st, "raw", None) or {}).get("machine_status") or {}).get("status")
+            pos = tuple(st.coord) if st.coord else None
+            if pos is not None and pos == last and ms in (None, 1):
+                return
+            last = pos
+            await self._sleep(self._settle + 1.0)
+            waited += self._settle + 1.0 + self._gap
+        raise RuntimeError("the printer didn't come to rest after homing")
 
     async def _goto(
         self, x: float | None = None, y: float | None = None, z: float | None = None
@@ -415,7 +448,8 @@ class AutoCalibrator:
                 raise RuntimeError("the printer is busy: calibrate when nothing is printing")
             self._step("turning the light on and homing")
             await self._req(lambda: self._printer().set_light(True))
-            await self._req(lambda: self._printer().home_axes())
+            await self._busy_retry(lambda: self._printer().home_axes())
+            await self._wait_idle()
             await self._goto(z=HEAD_STAGE_Z)
             self._step("lowering the bed")
             heads: list[tuple[bytes, tuple[float, ...]]] = []

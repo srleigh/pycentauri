@@ -477,3 +477,25 @@ async def test_register_resent_until_acked(monkeypatch: pytest.MonkeyPatch) -> N
     assert fake.published.count("elegoo/SN/api_register") <= sent + 1
     p._closed = True
     task.cancel()
+
+
+async def test_move_and_home_send_elegoo_link_params() -> None:
+    # as ELEGOO's elegoo-link SDK sends them: {"axes": "z", "distance": mm}, {"homed_axes": "xyz"}
+    from pycentauri.cc2 import CC2Printer
+
+    p = CC2Printer("127.0.0.1", access_code="x", enable_control=True)
+    sent: list[tuple[int, dict[str, Any]]] = []
+
+    async def fake(method: int, params: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        sent.append((method, params))
+        return {"error_code": 0}
+
+    p._cc2_request = fake  # type: ignore[method-assign]
+    await p.home_axes()
+    await p.move_axes("Z", 12.345)
+    await p.move_axes("x", -50)
+    assert sent == [
+        (1026, {"homed_axes": "xyz"}),
+        (1027, {"axes": "z", "distance": 12.35}),
+        (1027, {"axes": "x", "distance": -50.0}),
+    ]

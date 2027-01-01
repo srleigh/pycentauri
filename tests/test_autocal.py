@@ -22,16 +22,23 @@ class SimPrinter:
         self.light = False
         self.status_code = status
         self.moves: list[tuple[str, float]] = []
+        self.busy = 0
 
     async def status(self) -> Any:
         return SimpleNamespace(print_status=self.status_code, coord=tuple(self.pos))
 
     async def home_axes(self) -> None:
         self.homed, self.pos = True, [0.0, 0.0, 5.0]
+        self.busy = 3  # like the real one: busy for a while after accepting the command
 
     async def move_axes(self, axis: str, step: float) -> None:
         if not self.homed:
             raise RuntimeError("error_code=1003")
+        if self.busy > 0:
+            self.busy -= 1
+            raise RuntimeError("CC2 method 1027 returned error_code=1009")
+        if abs(step) > 50.0 + 1e-9:
+            raise RuntimeError("error_code=1003")  # at most 50 mm per move here
         i = "XYZ".index(axis)
         self.pos[i] = min(256.0, max(0.0, self.pos[i] + step))
         self.moves.append((axis, step))

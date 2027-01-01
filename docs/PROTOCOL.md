@@ -658,8 +658,8 @@ apart. Observed 2026-07-04 on firmware 01.03.02.51.
 | 1021 | `PAUSE_PRINT` | `{}` | (not probed — SDK has it enabled) |
 | 1022 | `STOP_PRINT` | `{}` | (not probed — SDK has it enabled) |
 | 1023 | `RESUME_PRINT` | `{}` | `error_code: 1010` when idle (expected), confirmed responsive |
-| 1026 | `HOME_AXES` | `{}` | `error_code: 0`, physically homes the axes, triggers 6000 push |
-| 1027 | `MOVE_AXES` | `{"axis":"Z","step":<mm>}` | `error_code: 1003` (may require homing first) |
+| 1026 | `HOME_AXES` | `{}` or `{"homed_axes": "xyz"}` (elegoo-link's form) | `error_code: 0`, physically homes the axes, triggers 6000 push. Returns when accepted: until homing ends, other commands get 1009 (busy) |
+| 1027 | `MOVE_AXES` | `{"axes": "z", "distance": <mm>}` (relative; from elegoo-link's CC2 adapter, 2027-01-01). The earlier probe's `{"axis":"Z","step":...}` got 1003 = invalid parameter | 1009 (busy) while homing or moving |
 | 1028 | `SET_TEMPERATURE` | `{"extruder": <°C int>, "heater_bed": <°C int>}` — any subset of `extruder`/`heater_bed`/`box`; targets must be **integers** (a JSON float like `227.0` is rejected `error_code: 1003`, confirmed 2026-10-18 against the stock app's accepted `{"extruder":227}`). Accepted mid-print. | `error_code: 0` |
 | 1029 | `SET_LIGHT` | `{"power": <0\|1>}` | `error_code: 0`. Param is `power` (not `status`), captured from Orca 2026-07-14. Current state reads back as `led.status`. |
 | 1030 | `SET_FAN_SPEED` | `{"fan": <0-255>, "aux_fan": <0-255>, "box_fan": <0-255>}` | `error_code: 0`, fan physically responds |
@@ -684,7 +684,8 @@ status was misleading.
 | Code | Meaning (inferred) |
 |---|---|
 | 0 | Success |
-| 1003 | Precondition not met (e.g. axes not homed for MOVE_AXES) |
+| 1003 | Invalid parameter (elegoo-link's list; earlier read here as "not homed") |
+| 1009 | Printer is busy (e.g. still homing or moving) |
 | 1010 | Invalid state for operation (e.g. RESUME when not printing, SET_SPEED when idle) |
 
 ## Status payload (method 1002 response)
