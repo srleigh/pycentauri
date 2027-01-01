@@ -587,3 +587,23 @@ async def test_autocalibrate_needs_control(monkeypatch: pytest.MonkeyPatch, tmp_
                     await asyncio.sleep(0.05)
                 assert s["state"] == "failed" and s["error"]
     await server.stop()
+
+
+async def test_filament_endpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PYCENTAURI_DATA", str(tmp_path))
+    server = _FakePrinter()
+    await server.start()
+    monkeypatch.setattr("pycentauri.client.WS_PORT", server.port)
+    app = server_module.create_app("127.0.0.1", mainboard_id=MAINBOARD)
+    async with app.router.lifespan_context(app), await _asgi_client(app) as client:
+        r = await client.get("/api/filament")
+        assert r.status_code == 200 and r.json()["rolls"]["1"]["remaining_g"] is None
+        r = await client.put("/api/filament/1", json={"full": True})
+        assert r.json()["rolls"]["1"]["remaining_g"] == 1000
+        r = await client.put("/api/filament/2", json={"empty_spool_g": 200, "weighed_g": 700})
+        assert r.json()["rolls"]["2"]["remaining_g"] == 500
+        assert (await client.put("/api/filament/7", json={"full": True})).status_code == 404
+        r = await client.get("/ui/filament.html")
+        assert r.status_code == 200 and "I weighed it" in r.text
+        assert (tmp_path / "data" / "filament.json").exists()
+    await server.stop()

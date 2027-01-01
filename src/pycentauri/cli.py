@@ -846,6 +846,14 @@ def cmd_server(
             ),
         ),
     ] = True,
+    filament: Annotated[
+        bool,
+        typer.Option(
+            "--filament/--no-filament",
+            envvar="PYCENTAURI_FILAMENT",
+            help="Track the filament left on each CANVAS roll and warn before it runs out; see /ui/filament.html.",
+        ),
+    ] = True,
     timelapse: Annotated[
         bool,
         typer.Option(
@@ -989,6 +997,7 @@ def cmd_server(
         else paths.config_dir() / "watchdog.json",
         self_update=auto_update,
         self_update_interval=auto_update_interval,
+        filament=filament,
         timelapse=TimelapseConfig(
             root=Path(timelapse_dir).expanduser()
             if timelapse_dir

@@ -314,6 +314,23 @@ To tune the camera check, `--vision-debug <folder>` saves every check (picture,
 overlay, numbers), and `centauri vision-check <gcode> <frame> <reference> --z
 <bed z> --head X,Y,Z --ref-head X,Y,Z -o overlay.jpg` re-runs one on saved pictures.
 
+**Filament per CANVAS roll** (`--filament`, on by default): pycentauri keeps an
+estimate of the filament left on each roll. When a print starts it reads the
+print's G-code: the grams per colour (the slicer's `; filament used [g]`) and
+which roll each comes from (the `CANVAS_SET_COLOR_TABLE` line; for one colour
+without it, the roll the CANVAS unit reports as active). If a roll has less
+left than the print needs (plus 15 g), it warns at once through ntfy; the
+dashboard's *Print* button shows the same before you start ("needs 63 g from
+roll 1, about 812 g left"). When the print ends it takes off what was used: all
+of it, or the printed share of a stopped one; below 100 g it warns again. The
+dashboard's CANVAS panel shows the grams left per roll. Correct the estimates on
+the *Filament* page (`/ui/filament.html`) after a refill or now and then: *New
+spool*, *Set left* (grams), or *I weighed it* (the scale's reading; the empty
+spool's weight, 250 g unless you set it, is taken off). When the CANVAS unit
+reports a different filament in a roll, that roll is flagged until you set it.
+Kept in `filament.json` in the data folder; `/api/filament`,
+`PUT /api/filament/<roll>`, `/api/filament/check?filename=`.
+
 **Timelapse** (`--timelapse`, on by default): a picture at every percent of
 every print (about 101, plus one of the finished part), scaled to 960 px, about
 4 MB a print, kept in `~/.local/share/pycentauri/timelapse` (`--timelapse-dir`;

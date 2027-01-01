@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>pycentauri - filament</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    body { padding: 16px; max-width: 980px; margin: 0 auto; }
+    h1 { font-size: 18px; margin: 4px 0 6px; display: flex; justify-content: space-between; align-items: baseline; }
+    h1 a { font-size: 13px; font-weight: normal; }
+    a { color: #7fb4ff; }
+    .note { font-size: 13px; opacity: 0.7; line-height: 1.45; }
+    .rolls { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 12px; margin: 14px 0; }
+    .roll { border: 1px solid #333; border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .roll.active { border-color: #ffb347; }
+    .roll.flag { border-color: #ff6b6b; }
+    .top { display: flex; align-items: center; gap: 10px; }
+    .sw { width: 26px; height: 26px; border-radius: 50%; border: 1px solid #ffffff33; flex: none; }
+    .nm { font-weight: 600; font-size: 14px; }
+    .sub { font-size: 12px; opacity: 0.65; }
+    .left { font-size: 26px; font-weight: 700; }
+    .left small { font-size: 13px; font-weight: normal; opacity: 0.7; }
+    .bar { height: 6px; background: #222; border-radius: 3px; overflow: hidden; }
+    .bar > div { height: 100%; background: #50e3a4; }
+    .bar.low > div { background: #ffb347; }
+    .warn { color: #ff6b6b; font-size: 12px; font-weight: 600; }
+    .row { display: flex; gap: 6px; align-items: center; }
+    input[type=number] { width: 86px; background: #16181c; color: inherit; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font: inherit; }
+    button { background: #16181c; color: inherit; border: 1px solid #555; border-radius: 4px; padding: 5px 9px; font: inherit; cursor: pointer; }
+    button:hover { border-color: #ffb347; }
+    button.main { border-color: #ffb34799; font-weight: 600; }
+    details { font-size: 12px; }
+    summary { cursor: pointer; opacity: 0.75; }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; }
+    td, th { border-bottom: 1px solid #333; padding: 4px 6px; text-align: left; }
+    .printing { border: 1px solid #ffb34766; border-radius: 6px; padding: 8px 12px; font-size: 13px; }
+    #msg { font-size: 13px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <h1>Filament <a href="./">dashboard</a></h1>
+  <p class="note">Estimates: pycentauri takes each print's filament off its roll (from the slicer's figures in the
+     G-code) and warns when a print may not fit. They drift a little, so correct a roll after a refill or now and then:
+     a new spool, the grams left, or the spool weighed.</p>
+  <div id="printing"></div>
+  <div class="rolls" id="rolls"></div>
+  <div id="msg"></div>
+  <h2 style="font-size:15px;margin-top:20px">Recent prints</h2>
+  <table><thead><tr><th>when</th><th>file</th><th>roll</th><th>used</th><th></th></tr></thead><tbody id="hist"></tbody></table>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null, canvas = {};
+
+function fmtT(t) { return t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "never"; }
+
+async function load() {
+  try { state = await (await fetch("../api/filament")).json(); } catch (e) { $("msg").textContent = "Could not reach the server."; return; }
+  try {   // what the CANVAS unit reports now (names, colours), if there is one
+    const c = await fetch("../canvas");
+    if (c.ok) {
+      const d = await c.json();
+      const ci = d.canvas_info || d;
+      canvas = {};
+      for (const u of (ci.canvas_list || [])) for (const t of (u.tray_list || [])) canvas[t.tray_id + 1] = t;
+    }
+  } catch (e) { /* no CANVAS */ }
+  render();
+}
+
+function render() {
+  const p = state.printing;
+  $("printing").innerHTML = p ? `<div class="printing">Printing <b>${p.file}</b> (${p.progress} %)` +
+    (Object.keys(p.need_g).length ? ": needs " + Object.entries(p.need_g).map(([r, g]) => `${Math.round(g)} g from roll ${r}`).join(", ") : "") + "</div>" : "";
+  const box = $("rolls");
+  box.innerHTML = "";
+  for (const [roll, r] of Object.entries(state.rolls)) {
+    const c = canvas[roll] || {};
+    const colour = c.filament_color || r.color || "#555";
+    const name = c.filament_name || r.name || `Roll ${roll}`;
+    const type = c.filament_type || r.type || "";
+    const left = r.remaining_g;
+    const pct = left == null || !r.spool_g ? 0 : Math.min(100, 100 * left / r.spool_g);
+    const low = left != null && left < state.low_g;
+    const el = document.createElement("div");
+    el.className = "roll" + (r.active ? " active" : "") + (r.changed ? " flag" : "");
+    el.innerHTML = `
+      <div class="top"><span class="sw" style="background:${colour}"></span>
+        <div><div class="nm">Roll ${roll}: ${name}</div><div class="sub">${type}${c.status === 0 ? " · empty" : ""}</div></div></div>
+      <div class="left">${left == null ? "–" : Math.round(left) + " g"} <small>of ${Math.round(r.spool_g)} g</small></div>
+      <div class="bar${low ? " low" : ""}"><div style="width:${pct}%"></div></div>
+      ${r.changed ? '<div class="warn">A different filament is loaded: set how much is on it.</div>' : ""}
+      ${left == null ? '<div class="warn">Not set yet.</div>' : ""}
+      <div class="sub">set ${fmtT(r.set_at)}</div>
+      <div class="row"><button class="main" data-act="full">New spool (${Math.round(r.spool_g)} g)</button></div>
+      <div class="row"><input type="number" min="0" step="1" placeholder="grams" data-in="left"><button data-act="left">Set left</button></div>
+      <div class="row"><input type="number" min="0" step="1" placeholder="on scale" data-in="weigh"><button data-act="weigh">I weighed it</button></div>
+      <details><summary>Spool sizes</summary>
+        <div class="row" style="margin-top:6px">full <input type="number" min="0" step="10" value="${r.spool_g}" data-in="spool"> g</div>
+        <div class="row" style="margin-top:4px">empty spool <input type="number" min="0" step="5" value="${r.empty_spool_g}" data-in="empty"> g</div>
+        <div class="row" style="margin-top:4px"><button data-act="sizes">Save sizes</button></div>
+      </details>`;
+    el.querySelectorAll("button").forEach((b) => b.onclick = () => act(roll, b.dataset.act, el));
+    box.appendChild(el);
+  }
+  $("hist").innerHTML = (state.history || []).map((b) =>
+    `<tr><td>${fmtT(b.t)}</td><td>${b.file}</td><td>${b.roll}</td><td>${b.grams.toFixed(0)} g</td><td>${b.result}</td></tr>`).join("") ||
+    '<tr><td colspan="5" class="note">No prints booked yet.</td></tr>';
+}
+
+async function act(roll, what, el) {
+  const val = (k) => { const v = parseFloat(el.querySelector(`[data-in="${k}"]`).value); return isNaN(v) ? null : v; };
+  let body = {};
+  if (what === "full") body = { full: true };
+  else if (what === "left") { if (val("left") == null) return; body = { remaining_g: val("left") }; }
+  else if (what === "weigh") { if (val("weigh") == null) return; body = { weighed_g: val("weigh") }; }
+  else if (what === "sizes") body = { spool_g: val("spool"), empty_spool_g: val("empty") };
+  const r = await fetch(`../api/filament/${roll}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (r.ok) { state = await r.json(); render(); $("msg").textContent = `Roll ${roll} saved.`; }
+  else $("msg").textContent = "Saving failed.";
+  setTimeout(() => ($("msg").textContent = ""), 3000);
+}
+
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>

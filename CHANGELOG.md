@@ -17,6 +17,15 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **Filament left per CANVAS roll** (`--filament`, on by default): the grams a
+  print needs per colour and roll are read from its G-code (`; filament used
+  [g]`, `CANVAS_SET_COLOR_TABLE`, else the active roll); a warning (ntfy) when a
+  roll won't last, the amount booked when the print ends (the printed share of
+  a stopped one), a low-filament warning under 100 g. The dashboard shows grams
+  left in the CANVAS panel and checks before *Print*; `/ui/filament.html` sets
+  a roll by hand (new spool, grams left, or weighed less the empty spool) and
+  flags a roll whose filament changed. `/api/filament`, `PUT
+  /api/filament/<roll>`, `/api/filament/check`.
 - **Automatic camera calibration** (`/ui/calibrate.html`, *Calibrate
   automatically*; `POST`/`GET /api/vision/autocalibrate`, needs
   `--enable-control`): homes the printer, photographs the head at 9 places

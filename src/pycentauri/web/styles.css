@@ -573,7 +573,7 @@ body {
 }
 .canvas-tray {
   display: grid;
-  grid-template-columns: 12px 1fr auto auto auto;
+  grid-template-columns: 12px 1fr auto auto auto auto;
   gap: 8px;
   align-items: center;
   padding: 5px 8px;
@@ -604,6 +604,9 @@ body {
   color: var(--fg-faint);
 }
 .canvas-tray-status { font-size: 10px; color: var(--fg-dim); }
+.canvas-tray-left { font-size: 10px; color: var(--fg-dim); text-decoration: none; }
+.canvas-tray-left:hover { color: var(--amber); }
+.canvas-tray-left.low { color: var(--amber); font-weight: 600; }
 .canvas-tray.active .canvas-tray-status { color: var(--amber); }
 
 .canvas-meta {

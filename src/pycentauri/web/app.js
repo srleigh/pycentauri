@@ -707,6 +707,15 @@ function setCanvasMsg(text, kind) {
   el.textContent = text || "";
 }
 
+// filament left per CANVAS roll (pycentauri's estimate, /api/filament)
+let filamentState = null;
+async function loadFilament() {
+  try {
+    const r = await fetch("/api/filament");
+    if (r.ok) filamentState = await r.json();
+  } catch (e) { /* not running */ }
+}
+
 function renderCanvas(data) {
   const panel = $("canvas-panel");
   // Firmware 01.03.02.51 wraps the payload in canvas_info; tolerate a
@@ -738,7 +747,19 @@ function renderCanvas(data) {
       const stat = document.createElement("span");
       stat.className = "canvas-tray-status";
       stat.textContent = loaded ? "●" : "○";
-      row.append(swatch, name, type, temp, stat);
+      const left = document.createElement("a");
+      left.className = "canvas-tray-left";
+      left.href = "filament.html";
+      const roll = filamentState && filamentState.rolls && filamentState.rolls[t.tray_id + 1];
+      if (roll && roll.remaining_g != null) {
+        left.textContent = roll.changed ? "set?" : `≈${Math.round(roll.remaining_g)} g`;
+        left.title = roll.changed ? "A different filament is loaded: set how much is on it" : "Filament left (estimate): tap to correct";
+        if (roll.changed || roll.remaining_g < (filamentState.low_g || 100)) left.classList.add("low");
+      } else {
+        left.textContent = "– g";
+        left.title = "Set how much filament is on this roll";
+      }
+      row.append(swatch, name, type, temp, left, stat);
       traysEl.appendChild(row);
     }
   }
@@ -938,8 +959,32 @@ async function deleteFile(name, storage) {
   }
 }
 
+async function filamentNote(name, storage) {
+  // what the file needs from each roll, against what's left (a few seconds: the file is read)
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 20000);
+    const r = await fetch(`/api/filament/check?filename=${encodeURIComponent(name)}&storage=${encodeURIComponent(storage)}`, { signal: ctl.signal });
+    clearTimeout(timer);
+    if (!r.ok) return "";
+    const j = await r.json();
+    const lines = [];
+    let short = false;
+    for (const [roll, v] of Object.entries(j.rolls || {})) {
+      if (v.remaining_g == null) lines.push(`Needs ${Math.round(v.need_g)} g from roll ${roll} (its amount isn't set).`);
+      else if (v.changed) lines.push(`Needs ${Math.round(v.need_g)} g from roll ${roll}: a different filament was loaded, set its amount.`);
+      else if (v.fits === false) { short = true; lines.push(`⚠ Roll ${roll} has about ${Math.round(v.remaining_g)} g left; this print needs ${Math.round(v.need_g)} g.`); }
+      else lines.push(`Needs ${Math.round(v.need_g)} g from roll ${roll} (about ${Math.round(v.remaining_g)} g left).`);
+    }
+    return (short ? "FILAMENT MAY RUN OUT\n" : "") + lines.join("\n");
+  } catch (e) { return ""; }
+}
+
 async function startPrintFile(name, storage) {
-  if (!confirm(`Start printing "${name}"?\n\nIs the bed clear?`)) return;
+  setFilesMsg(`checking filament for ${name}…`);
+  const note = await filamentNote(name, storage);
+  setFilesMsg("");
+  if (!confirm(`Start printing "${name}"?\n\n${note ? note + "\n\n" : ""}Is the bed clear?`)) return;
   setFilesMsg(`starting ${name}…`);
   try {
     const r = await fetch("/print/start", {
@@ -1113,6 +1158,7 @@ function noteStatusForPoll(pstatus) {
   wireRtsp();
   wireWebcamKeepalive();
   await loadInfo();
+  await loadFilament();
   await loadCanvas();
   await loadFiles();
   await loadHistory();
@@ -1120,7 +1166,7 @@ function noteStatusForPoll(pstatus) {
   await pollOnce();
   connectSSE();
   setInterval(loadInfo, 60000);
-  setInterval(loadCanvas, 60000);
+  setInterval(() => loadFilament().then(loadCanvas), 60000);
   // RTSP state changes are external, poll occasionally.
   setInterval(loadRtsp, 8000);
   schedulePoll();

@@ -304,6 +304,14 @@ class CalPoint(BaseModel):
     v: float
 
 
+class FilamentBody(BaseModel):
+    remaining_g: float | None = None
+    full: bool = False
+    weighed_g: float | None = None
+    spool_g: float | None = None
+    empty_spool_g: float | None = None
+
+
 class CalBody(BaseModel):
     points: list[CalPoint]
     width: int
@@ -445,6 +453,7 @@ def create_app(
     self_update: bool = False,
     self_update_interval: float = 60.0,
     timelapse: TimelapseConfig | None = None,
+    filament: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app. ``host`` is the printer's IP/hostname.
 
@@ -465,6 +474,8 @@ def create_app(
     ``self_update`` keeps pycentauri up to date from GitHub while nothing prints
     (see :mod:`pycentauri.selfupdate`; ``/api/update``). ``timelapse`` keeps a
     picture per percent of every print (``/api/timelapse``, ``/ui/timelapse.html``).
+    ``filament`` tracks the filament left on each CANVAS roll (``/api/filament``,
+    ``/ui/filament.html``).
     """
     tl_cfg = timelapse if timelapse is not None else TimelapseConfig(enabled=False)
     wd_cfg = watchdog if watchdog is not None else WatchdogConfig(enabled=False)
@@ -549,6 +560,31 @@ def create_app(
         if tl_cfg.enabled:
             tl_task = asyncio.create_task(recorder.run(manager), name="pycentauri-timelapse")
 
+        from pycentauri.filament import FilamentTracker
+
+        async def fetch_gcode_any(name: str) -> list[str]:
+            return await _download_gcode(manager, name)
+
+        async def canvas_now() -> Any:
+            return await manager.printer.canvas_status()
+
+        async def filament_warn(title: str, body: str) -> None:
+            from pycentauri.notify import Message
+
+            send = ntfy_sender(notify.ntfy_url) if notify is not None else log_only
+            await send(Message(title, body, tags="warning"))
+
+        tracker = FilamentTracker(
+            paths.data_dir() / "filament.json",
+            fetch_gcode=fetch_gcode_any,
+            canvas=canvas_now,
+            warn=filament_warn,
+        )
+        app.state.filament = tracker
+        fil_task: asyncio.Task[None] | None = None
+        if filament:
+            fil_task = asyncio.create_task(tracker.run(manager), name="pycentauri-filament")
+
         from pycentauri import selfupdate
 
         async def printer_idle() -> bool | None:
@@ -586,6 +622,10 @@ def create_app(
         try:
             yield
         finally:
+            if fil_task is not None:
+                fil_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await fil_task
             if tl_task is not None:
                 tl_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -719,6 +759,72 @@ def create_app(
                 "Cache-Control": "private, max-age=31536000, immutable"
             },  # frames never change
         )
+
+    def _tracker(request: Request) -> Any:
+        tr = getattr(request.app.state, "filament", None)
+        if tr is None:
+            raise HTTPException(status_code=503, detail="filament tracking not running")
+        return tr
+
+    @app.get("/api/filament", tags=["filament"])
+    async def filament_info(request: Request) -> dict[str, Any]:
+        """Filament left on each CANVAS roll (estimates), the running print's needs, bookings."""
+        return dict(_tracker(request).public()) | {"enabled": filament}
+
+    @app.put("/api/filament/{roll}", tags=["filament"])
+    async def filament_set(roll: int, body: FilamentBody, request: Request) -> dict[str, Any]:
+        """Correct a roll by hand: a new spool (``full``), the grams left (``remaining_g``),
+        or the spool weighed (``weighed_g``: gross; the empty spool's weight is taken off).
+        ``spool_g`` and ``empty_spool_g`` set a full spool's filament and the empty spool."""
+        tr = _tracker(request)
+        if roll not in tr.state.rolls:
+            raise HTTPException(status_code=404, detail="rolls are 1 to 4")
+        tr.set_roll(
+            roll,
+            remaining_g=body.remaining_g,
+            full=body.full,
+            weighed_g=body.weighed_g,
+            spool_g=body.spool_g,
+            empty_spool_g=body.empty_spool_g,
+        )
+        return dict(tr.public())
+
+    @app.get("/api/filament/check", tags=["filament"])
+    async def filament_check(
+        request: Request,
+        filename: str = "",
+        storage: str = "local",
+        manager: PrinterManager = Depends(get_manager),
+    ) -> dict[str, Any]:
+        """What a file on the printer needs from each roll, against what's left."""
+        from pycentauri.filament import per_roll, read_usage
+
+        _check_filename(filename)
+        tr = _tracker(request)
+        import httpx
+
+        url = manager.printer.file_download_url(filename, storage)
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10, read=120, write=10, pool=10)
+            ) as c:
+                resp = await c.get(url)
+                resp.raise_for_status()
+                grams, table = await asyncio.to_thread(read_usage, resp.text.splitlines())
+        except Exception as err:
+            raise HTTPException(status_code=502, detail=f"could not read the file: {err}") from err
+        need = per_roll(grams, table, tr._active)
+        rolls = {}
+        for roll, g in need.items():
+            r = tr.state.rolls.get(roll)
+            left = r.remaining_g if r is not None else None
+            rolls[str(roll)] = {
+                "need_g": round(g, 1),
+                "remaining_g": left,
+                "fits": None if left is None else g + tr.state.margin_g <= left,
+                "changed": bool(r and r.changed),
+            }
+        return {"file": filename, "rolls": rolls, "known": bool(need)}
 
     @app.get("/api/update", tags=["meta"])
     async def update_info(request: Request) -> dict[str, Any]:
@@ -1436,6 +1542,7 @@ def run(
     self_update: bool = False,
     self_update_interval: float = 60.0,
     timelapse: TimelapseConfig | None = None,
+    filament: bool = False,
 ) -> None:
     """Launch the server with uvicorn (blocks).
 
@@ -1465,6 +1572,7 @@ def run(
         self_update=self_update,
         self_update_interval=self_update_interval,
         timelapse=timelapse,
+        filament=filament,
     )
     # Bound graceful shutdown: open SSE/MJPEG streams never close on
     # their own, and without a timeout uvicorn waits for them forever —
