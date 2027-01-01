@@ -23,6 +23,13 @@ without a version bump.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **Fix: automatic calibration photographs the plate from above.** "couldn't follow
+  any spot on the bed: 228 spots found ..., the longest through 2 of 30" in the field.
+  The camera sits about at the gantry's height: with the bed high (Z 5 up) it sees the
+  plate edge-on or from below. The bed now goes from Z 250 up to 105 in 5 mm steps.
+  The tracker compares bigger windows (25 x 25 px) on slightly smoothed pictures, for
+  a speckled PEI plate, and reports why spots were lost; the picture of what was found
+  shows lost spots as red trails.
 - **Fix: automatic calibration threw out every nozzle point** ("calibration needs the
   nozzle tip at 4 or more places" after a complete run). Points that didn't fit were
   dropped with one tolerance set by the plate spots (about 2 px); the nozzle tip is

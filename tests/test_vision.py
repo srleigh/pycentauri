@@ -103,6 +103,23 @@ PLATE_MARKS = [
 ]
 
 
+_sp = np.random.default_rng(11)
+SPECKLE = [
+    (
+        float(_sp.uniform(-4, 260)),
+        float(_sp.uniform(-4, 260)),
+        float(_sp.uniform(0.6, 1.4)),
+        int(_sp.choice([40, 60, 160, 190])),
+    )
+    for _ in range(5000)
+]
+
+
+def _box_of(pts: list[tuple[float, float]]) -> list[float]:
+    (x0, y0), (x1, y1) = pts
+    return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+
+
 def scene(
     bed_z: float,
     part: float | None = None,
@@ -111,6 +128,7 @@ def scene(
     spaghetti: bool = False,
     seed: int = 1,
     brightness: float = 1.0,
+    speckle: bool = False,
 ) -> bytes:
     """A camera picture with the bed at the printer's ``bed_z``, the part ``part`` mm tall."""
     big = Image.new("RGB", (W + 2 * MARGIN, H + 2 * MARGIN), (40, 42, 46))
@@ -124,7 +142,14 @@ def scene(
     d.polygon(
         _ideal([[-6, -6, fz], [262, -6, fz], [262, 262, fz], [-6, 262, fz]]), fill=(118, 118, 124)
     )
-    for x, y, r, c in PLATE_MARKS:  # the plate's own marks (wear, a logo): they move with it
+    if speckle:  # a textured PEI plate: fine speckle, no marks, glints that don't stay put
+        for x, y, r, c in SPECKLE:
+            d.ellipse(_box_of(_ideal([[x - r, y - r, fz], [x + r, y + r, fz]])), fill=(c, c, c))
+        g = np.random.default_rng(seed + 7)
+        for _ in range(300):
+            u, v = g.uniform(0, W + 2 * MARGIN), g.uniform(0, H + 2 * MARGIN)
+            d.rectangle([u, v, u + 1, v + 1], fill=(200, 200, 200))
+    for x, y, r, c in [] if speckle else PLATE_MARKS:  # the plate's own marks: they move with it
         d.polygon(
             _ideal(
                 [[x - r, y - r, fz], [x + r, y - r, fz], [x + r, y + r, fz], [x - r, y + r, fz]]

@@ -47,10 +47,10 @@ Array = Any
 HEAD_GRID = [(20.0 + 27.0 * i, (90.0, 230.0, 160.0)[i % 3]) for i in range(9)]
 HEAD_STAGE_Z = 230.0  # the bed this far down while the head is photographed
 PARK = (250.0, 250.0)  # the head's place while the bed moves
-# 5 mm steps keep each spot's move between pictures short
-BED_ZS = [
-    5.0 + 5.0 * i for i in range(30)
-]  # 5 .. 150 mm: spots simply end once the plate leaves the picture
+# The bed from right down (the plate seen from above, as the camera sits about at the
+# gantry's height) up in 5 mm steps, 250 .. 105 mm: further up the plate turns edge-on
+# and the spots simply end. Small steps keep each spot's move between pictures short.
+BED_ZS = [250.0 - 5.0 * i for i in range(30)]
 WORK_W = 640  # pictures are worked on at this width (any camera resolution behaves alike)
 IDLE_CODES = {0, 8, 9}
 MAX_STEP = 50.0  # mm per move command
@@ -213,22 +213,33 @@ def _match(img: Array, tpl: Array, x: float, y: float, r: int) -> tuple[float, f
     return x0 + p + j[1], y0 + p + j[0], float(ncc[j])
 
 
+def _smooth(gray: Array) -> Array:
+    im = Image.fromarray(np.clip(gray, 0, 255).astype(np.uint8))
+    return np.asarray(im.filter(ImageFilter.GaussianBlur(1.2)), dtype=np.float32)
+
+
 def track_bed(
     pictures: Sequence[bytes],
     bed_zs: Sequence[float],
     *,
-    patch: int = 7,
-    search: int = 28,
+    patch: int = 12,
+    search: int = 36,
+    min_score: float = 0.6,
     stats: dict[str, Any] | None = None,
 ) -> dict[str, list[tuple[float, float, float]]]:
     """Follow sharp spots through pictures of the bed at increasing heights. Returns
     ``{name: [(u, v, bed_z), ...]}`` (in the original pictures' pixels) for spots followed
     through enough pictures that moved. ``stats`` gets how far the spots got, for a message."""
     works = [_work(p) for p in pictures]
-    grays = [w[1] for w in works]
+    # smoothed a little: a speckled (textured PEI) plate glitters differently from every
+    # angle; its coarser pattern is what moves with the plate. Big windows (25 x 25 px)
+    # hold enough of that pattern to match.
+    grays = [_smooth(w[1]) for w in works]
     scale = works[0][2] if works else 1.0
     pts = corners(grays[0], n=400, min_dist=9.0)
     lengths: list[int] = []
+    short: list[list[tuple[float, float, float]]] = []
+    lost = {"edge of the picture": 0, "no good match": 0, "didn't move": 0, "partly still": 0}
     tracks: dict[str, list[tuple[float, float, float]]] = {}
     for k, (x, y) in enumerate(pts):
         tr = [(x + 0.5, y + 0.5, float(bed_zs[0]))]
@@ -239,17 +250,27 @@ def track_bed(
             iy, ix = round(cy), round(cx)
             tpl = prev[iy - patch : iy + patch + 1, ix - patch : ix + patch + 1]
             if tpl.shape != (2 * patch + 1, 2 * patch + 1):
+                lost["edge of the picture"] += 1
                 break
             # search wide at first, then around where its motion so far says it'll be
             # (a repeating pattern on the plate mustn't make it jump to a neighbour)
             r = search if i == 1 else max(6, search // 3)
             nx, ny, score = _match(grays[i], tpl, cx + vx, cy + vy, r)
-            if score < 0.8 or _partly_still(tpl, grays[i], ix, iy, nx, ny, patch):
+            if score < min_score:
+                lost["no good match"] += 1
+                break
+            if (round(nx), round(ny)) == (ix, iy):
+                lost["didn't move"] += 1
+                break
+            if _partly_still(tpl, grays[i], ix, iy, nx, ny, patch):
+                lost["partly still"] += 1
                 break
             vx, vy = nx - cx, ny - cy
             cx, cy = nx, ny
             tr.append((cx + 0.5, cy + 0.5, float(bed_zs[i])))
         lengths.append(len(tr))
+        if len(tr) >= 2 and len(short) < 200:
+            short.append([(u / scale, v / scale, z) for u, v, z in tr])
         tr = _steady(tr)
         moved = np.hypot(tr[-1][0] - tr[0][0], tr[-1][1] - tr[0][1]) if len(tr) > 1 else 0.0
         if len(tr) >= 4 and moved >= 8.0:
@@ -259,6 +280,8 @@ def track_bed(
         stats.update(
             spots=len(pts),
             followed_4=sum(n >= 4 for n in lengths),
+            lost=lost,
+            short=short,
             moving=len(tracks),
             kept=len(kept),
             longest=max(lengths, default=0),
@@ -644,6 +667,8 @@ class AutoCalibrator:
             if beds:
                 im = Image.open(io.BytesIO(beds[0][0])).convert("RGB")
                 d = ImageDraw.Draw(im)
+                for tr in getattr(self, "_short", []):
+                    d.line([(u, v) for u, v, _ in tr], fill=(255, 60, 60), width=2)
                 for tr in self._tracks.values():
                     d.line([(u, v) for u, v, _ in tr], fill=(0, 255, 0), width=2)
                 d.text((10, 10), f"bed: {len(self._tracks)} spots followed", fill=(255, 255, 0))
@@ -701,7 +726,8 @@ class AutoCalibrator:
                 f"couldn't follow any spot on the bed: {stats.get('spots', 0)} spots found in the first "
                 f"picture, {stats.get('followed_4', 0)} followed through 4 or more pictures "
                 f"(the longest through {stats.get('longest', 0)} of {len(beds)}), "
-                f"{stats.get('moving', 0)} of them moving with the bed. Is the light on and the plate in view?"
+                f"{stats.get('moving', 0)} of them moving with the bed; lost at: {stats.get('lost')}. "
+                "Is the light on and the plate in view?"
             )
         # the 40 longest tracks, 8 points each at most: plenty for the fit, and its cost grows
         # quickly with every spot (each has its own unknown place on the bed)
@@ -710,6 +736,7 @@ class AutoCalibrator:
                 np.linspace(0, len(tr) - 1, min(len(tr), POINTS_PER_TRACK)).round().astype(int)
             )
             obs += [CalObs(tr[i][0], tr[i][1], bed_z=tr[i][2], mark=name) for i in idx]
+        self._short = stats.pop("short", [])
         self._log(f"plate spots: {stats}")
         self._tracks = tracks
         cam, rms, kept = solve(obs, w, h, note=self._log)

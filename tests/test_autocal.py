@@ -224,3 +224,20 @@ async def test_a_roughly_found_nozzle_is_kept(tmp_path: Any, monkeypatch: Any) -
     assert p.state == "done", (p.error, p.log[-6:])
     assert (tmp_path / "found.jpg").is_file()
     assert any(line.split(" ", 1)[1].startswith("nozzle points off by") for line in p.log)
+
+
+def test_a_speckled_plate_is_followed() -> None:
+    # textured PEI: fine speckle and no marks, plus glints that don't move with the plate
+    from tests.test_vision import scene as vscene
+
+    zs = autocal.BED_ZS
+    pics = [vscene(z, None, seed=int(z), speckle=True) for z in zs]
+    stats: dict[str, Any] = {}
+    tracks = autocal.track_bed(pics, zs, stats=stats)
+    assert len(tracks) >= 40, stats
+    assert set(stats["lost"]) == {
+        "edge of the picture",
+        "no good match",
+        "didn't move",
+        "partly still",
+    }
