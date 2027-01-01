@@ -1021,6 +1021,16 @@ def create_app(
                 "log": p.log[-300:],
             }
 
+        @app.get("/api/vision/autocalibrate/found.jpg", tags=["vision"], response_class=Response)
+        async def autocalibrate_found() -> Response:
+            """What the last automatic calibration found: nozzle rings, plate-spot trails."""
+            f = paths.data_dir() / "autocal" / "found.jpg"
+            if not f.is_file():
+                raise HTTPException(status_code=404, detail="no calibration picture yet")
+            return Response(
+                f.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"}
+            )
+
         @app.get("/api/vision/autocalibrate/pictures", tags=["vision"], response_class=Response)
         async def autocalibrate_pictures() -> Response:
             """The last automatic calibration's pictures and positions, as a zip."""

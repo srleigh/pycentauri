@@ -241,6 +241,15 @@ async function autoStatus() {
       a.textContent = "Download its pictures (zip)";
       a.title = "Send these for a closer look";
       $("auto-step").append(a);
+      const img = document.createElement("img");
+      img.src = "../api/vision/autocalibrate/found.jpg?t=" + Date.now();
+      img.alt = "what it found: red rings on the nozzle, green trails on the plate";
+      img.style.cssText = "display:block;max-width:100%;margin-top:8px";
+      img.onerror = () => img.remove();
+      const cap = document.createElement("div");
+      cap.className = "dim";
+      cap.textContent = "What it found: a red ring where it thinks the nozzle tip is, green trails for spots it followed on the plate.";
+      $("auto-step").append(img, cap);
     }
   }
 }

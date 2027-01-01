@@ -346,25 +346,49 @@ def _errors(cam: Camera, obs: Sequence[CalObs], marks: dict[str, tuple[float, fl
     )
 
 
-def solve(obs: list[CalObs], width: int, height: int) -> tuple[Camera, float, int]:
+def solve(
+    obs: list[CalObs], width: int, height: int, note: Callable[[str], None] | None = None
+) -> tuple[Camera, float, int]:
     """Calibrate, drop points that don't fit (spots that weren't on the plate, a wrong
-    head point) and calibrate again. Returns the camera, its RMS error and points kept."""
+    head point) and calibrate again. Returns the camera, its RMS error and points kept.
+
+    Nozzle points and plate spots get separate tolerances: the spots (hundreds, sharp)
+    fit to a pixel or two, the nozzle tip is found only to a few pixels, and one shared
+    tolerance threw every nozzle point out. The 4 best nozzle points are always kept."""
+    say = note or (lambda _t: None)
+    px = max(1.0, width / WORK_W)  # a working pixel in the camera's pixels
     cam, rms, marks = Camera.calibrate(obs, width, height)
     for _ in range(4):
         err = _errors(cam, obs, marks)
-        limit = max(2.0, 2.5 * float(np.median(err)))
+        is_n = np.array([o.mark is None and o.line is None for o in obs])
+        en, es = err[is_n], err[~is_n]
+        lim_s = max(2.0 * px, 2.5 * float(np.median(es))) if len(es) else np.inf
+        lim_n = max(8.0 * px, 2.5 * float(np.median(en))) if len(en) else np.inf
+        say(
+            "nozzle points off by "
+            + ", ".join(f"{e:.1f}" for e in en)
+            + f" px (kept up to {lim_n:.1f})"
+        )
+        best_n = set(np.argsort(np.where(is_n, err, np.inf))[:4].tolist())
         bad_marks = {
-            o.mark for o, e in zip(obs, err, strict=True) if o.mark is not None and e > limit
+            o.mark for o, e in zip(obs, err, strict=True) if o.mark is not None and e > lim_s
         }
         keep = [
             o
-            for o, e in zip(obs, err, strict=True)
-            if (o.mark is None and e <= limit) or (o.mark is not None and o.mark not in bad_marks)
+            for k, (o, e) in enumerate(zip(obs, err, strict=True))
+            if (is_n[k] and (e <= lim_n or k in best_n))
+            or (o.mark is not None and o.mark not in bad_marks)
+            or (o.line is not None)
         ]
         if len(keep) == len(obs):
             break
-        obs = keep
-        cam, rms, marks = Camera.calibrate(obs, width, height)
+        try:
+            cam2, rms2, marks2 = Camera.calibrate(keep, width, height)
+        except ValueError as err2:
+            say(f"dropping points that don't fit failed ({err2}): keeping them")
+            break
+        obs, cam, rms, marks = keep, cam2, rms2, marks2
+    say(f"fit: {rms:.2f} px rms over {len(obs)} points")
     return cam, rms, len(obs)
 
 
@@ -399,6 +423,8 @@ class AutoCalibrator:
         self._keep = keep_dir  # the last run's pictures go here, for a closer look
         self._lines: list[str] = []
         self._limits: dict[str, float] = {}
+        self._found: list[tuple[float, float] | None] = []
+        self._tracks: dict[str, list[tuple[float, float, float]]] = {}
         self._gap = min_interval_s  # the CC2 drops answers to rapid requests
         self._settle = settle_s
         self._sleep = sleep
@@ -572,7 +598,11 @@ class AutoCalibrator:
             self._keep_picture("chamber", *chamber)
             self._step("working out where the camera is")
             p.done = p.total - 1
-            cam, rms, kept = await asyncio.to_thread(self._solve, heads, beds)
+            self._found, self._tracks = [], {}
+            try:
+                cam, rms, kept = await asyncio.to_thread(self._solve, heads, beds)
+            finally:
+                await asyncio.to_thread(self._draw_found, heads, beds)
             self._save(cam, rms, chamber[0], chamber[1])
             p.result = {"rms_px": rms, "lens": cam.k1, "points": kept}
             p.done, p.state = p.total, "done"
@@ -581,6 +611,50 @@ class AutoCalibrator:
             self._log(f"FAILED: {err}")
             p.state, p.error = "failed", str(err) or repr(err)
         return p
+
+    def _draw_found(
+        self,
+        heads: list[tuple[bytes, tuple[float, ...]]],
+        beds: list[tuple[bytes, tuple[float, ...]]],
+    ) -> None:
+        """found.jpg: every head picture (nozzle found: a red ring), and the first bed picture
+        with the spots followed (green trails), for a look at what went wrong."""
+        if self._keep is None or not heads:
+            return
+        try:
+            from PIL import ImageDraw
+
+            tiles = []
+            for (pic, pos), pt in zip(heads, self._found or [None] * len(heads), strict=False):
+                im = Image.open(io.BytesIO(pic)).convert("RGB")
+                d = ImageDraw.Draw(im)
+                r = max(8, im.width // 60)
+                if pt is not None:
+                    d.ellipse(
+                        (pt[0] - r, pt[1] - r, pt[0] + r, pt[1] + r),
+                        outline=(255, 0, 0),
+                        width=max(2, r // 3),
+                    )
+                d.text(
+                    (10, 10),
+                    f"X{pos[0]:.0f} Y{pos[1]:.0f}" + ("" if pt else "  nozzle not found"),
+                    fill=(255, 255, 0),
+                )
+                tiles.append(im)
+            if beds:
+                im = Image.open(io.BytesIO(beds[0][0])).convert("RGB")
+                d = ImageDraw.Draw(im)
+                for tr in self._tracks.values():
+                    d.line([(u, v) for u, v, _ in tr], fill=(0, 255, 0), width=2)
+                d.text((10, 10), f"bed: {len(self._tracks)} spots followed", fill=(255, 255, 0))
+                tiles.append(im)
+            tw, th = 480, round(480 * tiles[0].height / tiles[0].width)
+            sheet = Image.new("RGB", (tw * 3, th * ((len(tiles) + 2) // 3)))
+            for k, im in enumerate(tiles):
+                sheet.paste(im.resize((tw, th)), ((k % 3) * tw, (k // 3) * th))
+            sheet.save(self._keep / "found.jpg", quality=85)
+        except Exception as err:  # a picture for a closer look: never the reason a run fails
+            log.debug("auto-calibration: can't draw found.jpg: %r", err)
 
     def _keep_start(self) -> None:
         if self._keep is None:
@@ -602,13 +676,20 @@ class AutoCalibrator:
         except OSError as err:
             log.debug("auto-calibration: can't keep %s: %r", name, err)
 
-    @staticmethod
     def _solve(
-        heads: list[tuple[bytes, tuple[float, ...]]], beds: list[tuple[bytes, tuple[float, ...]]]
+        self,
+        heads: list[tuple[bytes, tuple[float, ...]]],
+        beds: list[tuple[bytes, tuple[float, ...]]],
     ) -> tuple[Camera, float, int]:
         w, h = Image.open(io.BytesIO(heads[0][0])).size
         obs: list[CalObs] = []
-        for (_, pos), pt in zip(heads, find_nozzle([pic for pic, _ in heads]), strict=True):
+        found = find_nozzle([pic for pic, _ in heads])
+        self._found = found
+        for (_, pos), pt in zip(heads, found, strict=True):
+            self._log(
+                f"nozzle at X{pos[0]:.0f} Y{pos[1]:.0f}: "
+                + (f"({pt[0]:.0f}, {pt[1]:.0f}) px" if pt else "not found")
+            )
             if pt is not None:
                 obs.append(CalObs(pt[0], pt[1], x=pos[0], y=pos[1], bed_z=pos[2]))
         if len(obs) < 4:
@@ -629,5 +710,7 @@ class AutoCalibrator:
                 np.linspace(0, len(tr) - 1, min(len(tr), POINTS_PER_TRACK)).round().astype(int)
             )
             obs += [CalObs(tr[i][0], tr[i][1], bed_z=tr[i][2], mark=name) for i in idx]
-        cam, rms, kept = solve(obs, w, h)
+        self._log(f"plate spots: {stats}")
+        self._tracks = tracks
+        cam, rms, kept = solve(obs, w, h, note=self._log)
         return cam, rms, kept

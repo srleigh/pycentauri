@@ -23,6 +23,13 @@ without a version bump.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **Fix: automatic calibration threw out every nozzle point** ("calibration needs the
+  nozzle tip at 4 or more places" after a complete run). Points that didn't fit were
+  dropped with one tolerance set by the plate spots (about 2 px); the nozzle tip is
+  found only to a few pixels. Now nozzle points and spots have their own tolerances,
+  and the 4 best nozzle points are always kept. The log shows where the nozzle was found
+  and how far off each point is; on a failure the page shows a picture of what was
+  found (red rings on the nozzle, green trails on the plate).
 - **Automatic calibration: checked moves and a log.** "the printer didn't reach Z230" in
   the field (it stopped at Z 35). Each move now goes in pieces, each checked against
   where the printer really got to: a shorter move shows a per-command limit, used

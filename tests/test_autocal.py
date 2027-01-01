@@ -196,3 +196,31 @@ async def test_moves_learn_a_limit_per_command_and_a_stuck_axis_fails_clearly(
     stuck.homed = True
     with pytest.raises(RuntimeError, match="doesn't move its Z axis"):
         await cal2._goto(z=230.0)
+
+
+async def test_a_roughly_found_nozzle_is_kept(tmp_path: Any, monkeypatch: Any) -> None:
+    # the nozzle tip found to a few pixels only, as on a real camera; the plate spots fit
+    # to a pixel: one shared tolerance used to throw every nozzle point out
+    real = autocal.find_nozzle
+    rng = np.random.default_rng(3)
+
+    def rough(pics: Any) -> Any:
+        return [
+            None if p is None else (p[0] + rng.uniform(-5, 5), p[1] + rng.uniform(-5, 5))
+            for p in real(pics)
+        ]
+
+    monkeypatch.setattr(autocal, "find_nozzle", rough)
+    printer = SimPrinter()
+    cal = AutoCalibrator(
+        lambda: printer,
+        save=lambda *a: None,
+        min_interval_s=0,
+        settle_s=0,
+        sleep=nosleep,
+        keep_dir=tmp_path,
+    )
+    p = await cal.run()
+    assert p.state == "done", (p.error, p.log[-6:])
+    assert (tmp_path / "found.jpg").is_file()
+    assert any(line.split(" ", 1)[1].startswith("nozzle points off by") for line in p.log)
