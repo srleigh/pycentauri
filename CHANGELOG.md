@@ -6,6 +6,12 @@ Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
+Everything below, up to 0.9.1. The dashboard shows the installed commit next to the
+version ("v0.10.0 · adcad66", from the self-updater), so an update is visible even
+without a version bump.
+
 ### Added
 - **Print watchdog** (`centauri server --watchdog`, off by default). Watches
   running prints and warns through the `--notify-ntfy` topic, with a camera

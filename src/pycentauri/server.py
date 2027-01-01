@@ -1312,9 +1312,14 @@ def create_app(
     ) -> dict[str, Any]:
         update: _UpdateState | None = getattr(app.state, "update", None)
         latest = update.latest if update is not None else None
+        updater = getattr(app.state, "updater", None)
+        commit = getattr(getattr(updater, "install", None), "commit", None)
         return {
             "service": "pycentauri",
             "version": __version__,
+            "commit": commit[:7]
+            if isinstance(commit, str)
+            else None,  # the installed commit (self-update)
             "latest_version": latest,
             "update_available": _update_available(__version__, latest),
             "printer_host": manager.host,

@@ -86,7 +86,8 @@ async function loadInfo() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const info = await r.json();
 
-    $("version").textContent = info.version || "—";
+    $("version").textContent = (info.version || "—") + (info.commit ? ` · ${info.commit}` : "");
+    $("version").title = info.commit ? `installed commit ${info.commit}` : "";
     const badge = $("update-badge");
     if (info.update_available && info.latest_version) {
       badge.textContent = `↑ v${info.latest_version}`;
