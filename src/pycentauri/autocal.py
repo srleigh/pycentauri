@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -45,15 +47,28 @@ Array = Any
 HEAD_GRID = [(20.0 + 27.0 * i, (90.0, 230.0, 160.0)[i % 3]) for i in range(9)]
 HEAD_STAGE_Z = 230.0  # the bed this far down while the head is photographed
 PARK = (250.0, 250.0)  # the head's place while the bed moves
-BED_ZS = [10.0 + 10.0 * i for i in range(20)]  # 10 .. 200 mm
+# 5 mm steps keep each spot's move between pictures short
+BED_ZS = [
+    5.0 + 5.0 * i for i in range(30)
+]  # 5 .. 150 mm: spots simply end once the plate leaves the picture
+WORK_W = 640  # pictures are worked on at this width (any camera resolution behaves alike)
 IDLE_CODES = {0, 8, 9}
 MAX_STEP = 50.0  # mm per move command
 
 
 def _gray(jpeg: bytes) -> tuple[Array, Array]:
+    rgb, gray, _ = _work(jpeg)
+    return rgb, gray
+
+
+def _work(jpeg: bytes) -> tuple[Array, Array, float]:
+    """The picture at WORK_W wide (RGB and grey), and the scale from the original to it."""
     im = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    s = min(1.0, WORK_W / im.width)
+    if s < 1.0:
+        im = im.resize((round(im.width * s), round(im.height * s)), Image.Resampling.BILINEAR)
     rgb = np.asarray(im, dtype=np.float32)
-    return rgb, rgb.mean(axis=2)
+    return rgb, rgb.mean(axis=2), s
 
 
 # ================================================================= the nozzle
@@ -107,7 +122,9 @@ def find_nozzle(pictures: Sequence[bytes]) -> list[tuple[float, float] | None]:
     lowest point of the largest region that differs from the chamber without the head.
     The chamber is the per-pixel median of the pictures, then again leaving out where the
     head was found in each (where heads overlap, the first median still holds some)."""
-    rgbs = [_gray(p)[0] for p in pictures]
+    works = [_work(p) for p in pictures]
+    rgbs = [w[0] for w in works]
+    scale = works[0][2] if works else 1.0
     stack = np.stack(rgbs)
     regions = _head_regions(rgbs, np.median(stack, axis=0))
     for _ in range(2):
@@ -135,7 +152,7 @@ def find_nozzle(pictures: Sequence[bytes]) -> list[tuple[float, float] | None]:
             mid = lower
         low = ys[mid].max()
         sel = mid & (ys >= low - 3)
-        out.append((float(np.median(xs[sel])) + 0.5, float(low) + 0.5))
+        out.append(((float(np.median(xs[sel])) + 0.5) / scale, (float(low) + 0.5) / scale))
     return out
 
 
@@ -196,12 +213,21 @@ def _match(img: Array, tpl: Array, x: float, y: float, r: int) -> tuple[float, f
 
 
 def track_bed(
-    pictures: Sequence[bytes], bed_zs: Sequence[float], *, patch: int = 7, search: int = 28
+    pictures: Sequence[bytes],
+    bed_zs: Sequence[float],
+    *,
+    patch: int = 7,
+    search: int = 28,
+    stats: dict[str, Any] | None = None,
 ) -> dict[str, list[tuple[float, float, float]]]:
     """Follow sharp spots through pictures of the bed at increasing heights. Returns
-    ``{name: [(u, v, bed_z), ...]}`` for spots followed through enough pictures that moved."""
-    grays = [_gray(p)[1] for p in pictures]
+    ``{name: [(u, v, bed_z), ...]}`` (in the original pictures' pixels) for spots followed
+    through enough pictures that moved. ``stats`` gets how far the spots got, for a message."""
+    works = [_work(p) for p in pictures]
+    grays = [w[1] for w in works]
+    scale = works[0][2] if works else 1.0
     pts = corners(grays[0], n=400, min_dist=9.0)
+    lengths: list[int] = []
     tracks: dict[str, list[tuple[float, float, float]]] = {}
     for k, (x, y) in enumerate(pts):
         tr = [(x + 0.5, y + 0.5, float(bed_zs[0]))]
@@ -222,11 +248,21 @@ def track_bed(
             vx, vy = nx - cx, ny - cy
             cx, cy = nx, ny
             tr.append((cx + 0.5, cy + 0.5, float(bed_zs[i])))
+        lengths.append(len(tr))
         tr = _steady(tr)
         moved = np.hypot(tr[-1][0] - tr[0][0], tr[-1][1] - tr[0][1]) if len(tr) > 1 else 0.0
         if len(tr) >= 4 and moved >= 8.0:
-            tracks[f"spot{k}"] = tr
-    return _common_vanishing_point(tracks)
+            tracks[f"spot{k}"] = [(u / scale, v / scale, z) for u, v, z in tr]
+    kept = _common_vanishing_point(tracks)
+    if stats is not None:
+        stats.update(
+            spots=len(pts),
+            followed_4=sum(n >= 4 for n in lengths),
+            moving=len(tracks),
+            kept=len(kept),
+            longest=max(lengths, default=0),
+        )
+    return kept
 
 
 def _partly_still(tpl: Array, img: Array, ix: int, iy: int, nx: float, ny: float, p: int) -> bool:
@@ -354,9 +390,11 @@ class AutoCalibrator:
         min_interval_s: float = 2.0,
         settle_s: float = 1.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        keep_dir: Path | None = None,
     ) -> None:
         self._printer = printer
         self._save = save
+        self._keep = keep_dir  # the last run's pictures go here, for a closer look
         self._gap = min_interval_s  # the CC2 drops answers to rapid requests
         self._settle = settle_s
         self._sleep = sleep
@@ -442,6 +480,7 @@ class AutoCalibrator:
 
     async def run(self) -> Progress:
         p = self.progress = Progress(state="running", total=3 + len(HEAD_GRID) + len(BED_ZS) + 1)
+        chamber: tuple[bytes, tuple[float, ...]]
         try:
             st = await self._req(lambda: self._printer().status())
             if st.print_status not in IDLE_CODES:
@@ -452,20 +491,26 @@ class AutoCalibrator:
             await self._wait_idle()
             await self._goto(z=HEAD_STAGE_Z)
             self._step("lowering the bed")
+            self._keep_start()
             heads: list[tuple[bytes, tuple[float, ...]]] = []
-            for x, y in HEAD_GRID:
+            for i, (x, y) in enumerate(HEAD_GRID):
                 pos = await self._goto(x=x, y=y)
                 heads.append((await self._picture(), pos))
+                self._keep_picture(f"head_{i}", *heads[-1])
                 self._step(f"photographing the head at X{x:.0f} Y{y:.0f}")
             await self._goto(x=PARK[0], y=PARK[1])
             beds: list[tuple[bytes, tuple[float, ...]]] = []
             for z in BED_ZS:
                 pos = await self._goto(z=z)
                 beds.append((await self._picture(), pos))
+                self._keep_picture(f"bed_z{z:05.1f}", *beds[-1])
                 self._step(f"photographing the bed at Z{z:.0f}")
+            pos = await self._goto(z=HEAD_STAGE_Z)  # the bed out of view: the empty chamber
+            chamber = (await self._picture(), pos)
+            self._keep_picture("chamber", *chamber)
             self._step("working out where the camera is")
             p.done = p.total - 1
-            cam, rms, kept, chamber = await asyncio.to_thread(self._solve, heads, beds)
+            cam, rms, kept = await asyncio.to_thread(self._solve, heads, beds)
             self._save(cam, rms, chamber[0], chamber[1])
             p.result = {"rms_px": rms, "lens": cam.k1, "points": kept}
             p.done, p.state = p.total, "done"
@@ -474,10 +519,30 @@ class AutoCalibrator:
             p.state, p.error = "failed", str(err) or repr(err)
         return p
 
+    def _keep_start(self) -> None:
+        if self._keep is None:
+            return
+        try:
+            self._keep.mkdir(parents=True, exist_ok=True)
+            for f in self._keep.glob("*"):
+                if f.suffix in (".jpg", ".json"):
+                    f.unlink()
+        except OSError as err:
+            log.debug("auto-calibration: can't keep pictures: %r", err)
+
+    def _keep_picture(self, name: str, picture: bytes, pos: tuple[float, ...]) -> None:
+        if self._keep is None:
+            return
+        try:
+            (self._keep / f"{name}.jpg").write_bytes(picture)
+            (self._keep / f"{name}.json").write_text(json.dumps({"position": list(pos)}))
+        except OSError as err:
+            log.debug("auto-calibration: can't keep %s: %r", name, err)
+
     @staticmethod
     def _solve(
         heads: list[tuple[bytes, tuple[float, ...]]], beds: list[tuple[bytes, tuple[float, ...]]]
-    ) -> tuple[Camera, float, int, tuple[bytes, tuple[float, ...]]]:
+    ) -> tuple[Camera, float, int]:
         w, h = Image.open(io.BytesIO(heads[0][0])).size
         obs: list[CalObs] = []
         for (_, pos), pt in zip(heads, find_nozzle([pic for pic, _ in heads]), strict=True):
@@ -485,13 +550,16 @@ class AutoCalibrator:
                 obs.append(CalObs(pt[0], pt[1], x=pos[0], y=pos[1], bed_z=pos[2]))
         if len(obs) < 4:
             raise RuntimeError(f"found the head in only {len(obs)} of {len(heads)} pictures")
-        tracks = track_bed([pic for pic, _ in beds], [pos[2] for _, pos in beds])
+        stats: dict[str, Any] = {}
+        tracks = track_bed([pic for pic, _ in beds], [pos[2] for _, pos in beds], stats=stats)
         if not tracks:
             raise RuntimeError(
-                "couldn't follow any spot on the bed: is the light on and the camera clear?"
+                f"couldn't follow any spot on the bed: {stats.get('spots', 0)} spots found in the first "
+                f"picture, {stats.get('followed_4', 0)} followed through 4 or more pictures "
+                f"(the longest through {stats.get('longest', 0)} of {len(beds)}), "
+                f"{stats.get('moving', 0)} of them moving with the bed. Is the light on and the plate in view?"
             )
         for name, tr in tracks.items():
             obs += [CalObs(u, v, bed_z=z, mark=name) for u, v, z in tr]
         cam, rms, kept = solve(obs, w, h)
-        chamber = max(beds, key=lambda b: b[1][2])  # the bed lowest: the empty chamber
-        return cam, rms, kept, chamber
+        return cam, rms, kept

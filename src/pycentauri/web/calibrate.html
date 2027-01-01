@@ -38,7 +38,7 @@
   <p>The watchdog compares the camera picture with the G-code, so it needs to know where the camera is and how
      its lens bends the picture. pycentauri works that out itself: it homes the printer, moves the head to a few
      places and the bed down in steps, and finds the nozzle and spots on the plate in the pictures. Takes about
-     three minutes, once (again only if the camera moves).</p>
+     six minutes, once (again only if the camera moves).</p>
 
   <div class="auto">
     <p><b>Before you start:</b> take everything off the bed, close the door. The printer will home and move.</p>
@@ -227,7 +227,13 @@ async function autoStatus() {
       $("check").click();
       info();
     } else if (j.state === "failed") {
-      $("auto-step").textContent = "It didn't work: " + j.error;
+      $("auto-step").innerHTML = "";
+      $("auto-step").append("It didn't work: " + j.error + " ");
+      const a = document.createElement("a");
+      a.href = "../api/vision/autocalibrate/pictures";
+      a.textContent = "Download its pictures (zip)";
+      a.title = "Send these for a closer look";
+      $("auto-step").append(a);
     }
   }
 }

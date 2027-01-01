@@ -23,6 +23,13 @@ without a version bump.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **Automatic calibration: any camera resolution, the plate followed in 5 mm steps.**
+  "couldn't follow any spot on the bed" in the field: the pictures are now worked on
+  at 640 px wide (results scaled back), so a spot's move between pictures stays within
+  the tracker's reach on any camera; the bed goes down in 5 mm steps from Z 5 to 150;
+  the empty-chamber picture is taken with the bed right down (out of view). When it
+  fails it says how far the spots got, and the last run's pictures can be downloaded
+  from the page (`/api/vision/autocalibrate/pictures`, a zip) for a closer look.
 - **Fix: automatic calibration's moves** ("CC2 method 1027 returned error_code=1009").
   1009 is "printer is busy": homing returns when accepted, and the first move came
   while it still ran. The routine now waits for the printer to come to rest after

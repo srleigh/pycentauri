@@ -16,7 +16,8 @@ from tests.test_vision import CAM, TEST_PTS, scene
 class SimPrinter:
     """Moves when told (after homing), reports where it is, takes pictures of the scene."""
 
-    def __init__(self, status: int = 0) -> None:
+    def __init__(self, status: int = 0, upscale: int = 1) -> None:
+        self.upscale = upscale  # a camera with bigger pictures than the test scene's
         self.pos = [0.0, 0.0, 0.0]
         self.homed = False
         self.light = False
@@ -48,7 +49,20 @@ class SimPrinter:
 
     async def snapshot(self) -> bytes:
         x, y, z = self.pos
-        return scene(z, None, head=(x, y), seed=int(x + y + z))
+        pic = scene(z, None, head=(x, y), seed=int(x + y + z))
+        if self.upscale == 1:
+            return pic
+        import io
+
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(pic))
+        im = im.resize(
+            (im.width * self.upscale, im.height * self.upscale), Image.Resampling.BICUBIC
+        )
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=92)
+        return buf.getvalue()
 
 
 async def nosleep(_: float) -> None:
@@ -84,7 +98,7 @@ async def test_the_whole_calibration_on_a_simulated_printer() -> None:
     assert p.state == "done", p.error
     assert printer.light and printer.homed
     cam = saved["cam"]
-    assert saved["pos"][2] == max(autocal.BED_ZS)  # the empty chamber: the bed lowest
+    assert saved["pos"][2] == autocal.HEAD_STAGE_Z  # the empty chamber: the bed out of view
     err = np.linalg.norm(cam.project(TEST_PTS) - CAM.project(TEST_PTS), axis=1)
     assert err.max() < 8, err  # at 640 px wide; the check compares at 320
     assert p.result["points"] > 50 and p.done == p.total
@@ -120,3 +134,30 @@ async def test_a_printer_that_doesnt_move_fails_cleanly(bad: str) -> None:
     )
     p = await cal.run()
     assert p.state == "failed" and p.error
+
+
+async def test_a_camera_with_bigger_pictures_works_the_same(tmp_path: Any) -> None:
+    printer = SimPrinter(upscale=2)  # 1280 x 720, like a real camera
+    saved: dict[str, Any] = {}
+    cal = AutoCalibrator(
+        lambda: printer,
+        save=lambda c, r, ch, pos: saved.update(cam=c),
+        min_interval_s=0,
+        settle_s=0,
+        sleep=nosleep,
+        keep_dir=tmp_path,
+    )
+    p = await cal.run()
+    assert p.state == "done", p.error
+    cam = saved["cam"]
+    assert cam.width == 1280
+    err = np.linalg.norm(cam.project(TEST_PTS) - CAM.project(TEST_PTS) * 2, axis=1)
+    # near the nozzle's plane as sharp as at 640 px; the far corner and 120 mm down are
+    # extrapolated, and the scaled-up (blurred) test pictures cost a little there
+    assert err[[0, 2]].max() < 10 and err.max() < 30, err
+    names = {f.name for f in tmp_path.iterdir()}
+    assert (
+        "chamber.jpg" in names
+        and "head_0.json" in names
+        and len([n for n in names if n.startswith("bed_")]) == 2 * len(autocal.BED_ZS)
+    )

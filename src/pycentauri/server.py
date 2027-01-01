@@ -1020,6 +1020,26 @@ def create_app(
                 "result": p.result,
             }
 
+        @app.get("/api/vision/autocalibrate/pictures", tags=["vision"], response_class=Response)
+        async def autocalibrate_pictures() -> Response:
+            """The last automatic calibration's pictures and positions, as a zip."""
+            import io as _io
+            import zipfile
+
+            d = paths.data_dir() / "autocal"
+            files = sorted(d.glob("*.jpg")) + sorted(d.glob("*.json")) if d.is_dir() else []
+            if not files:
+                raise HTTPException(status_code=404, detail="no pictures from a calibration yet")
+            buf = _io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+                for f in files:
+                    z.write(f, f.name)
+            return Response(
+                buf.getvalue(),
+                media_type="application/zip",
+                headers={"Content-Disposition": 'attachment; filename="autocal-pictures.zip"'},
+            )
+
         if enable_control:
 
             @app.post("/api/vision/autocalibrate", tags=["vision"])
@@ -1031,7 +1051,9 @@ def create_app(
                 task = _auto["task"]
                 if task is not None and not task.done():
                     raise HTTPException(status_code=409, detail="already calibrating")
-                cal = AutoCalibrator(lambda: manager.printer, save=_save_auto)
+                cal = AutoCalibrator(
+                    lambda: manager.printer, save=_save_auto, keep_dir=paths.data_dir() / "autocal"
+                )
                 _auto["cal"] = cal
                 _auto["task"] = asyncio.create_task(cal.run(), name="pycentauri-autocal")
                 return await autocalibrate_status()
