@@ -145,6 +145,22 @@ body {
   object-fit: contain;
   display: block;
 }
+.viewport .tl-frame {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%; object-fit: contain; background: #000;
+}
+.tl-badge {
+  position: absolute; top: 6px; right: 8px;
+  font-family: var(--f-label); font-size: 10px; font-weight: 600;
+  padding: 2px 6px; background: rgba(0,0,0,0.6); color: var(--green, #5c5);
+  border: 1px solid currentColor;
+}
+.tl-badge.past { color: var(--amber); }
+.tl-strip { display: flex; flex-direction: column; gap: 3px; margin: 6px 0 2px; }
+.tl-strip input[type=range] { width: 100%; accent-color: var(--amber); margin: 0; }
+.tl-load { height: 2px; background: var(--rule); }
+.tl-load span { display: block; height: 100%; width: 0; background: var(--fg-faint); transition: width 0.2s; }
+.tl-load.done { visibility: hidden; }
 .viewport-overlay.bot {
   position: absolute;
   bottom: 0; left: 0; right: 0;

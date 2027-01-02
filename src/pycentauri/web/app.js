@@ -1093,6 +1093,110 @@ function wireHistory() {
 }
 
 // ---------------------------------------------------------------------------
+// The running (or last) print's timelapse under the live picture. The slider's right end
+// is live; anywhere left of it shows that moment's picture over the stream (which keeps
+// running, so going back to live is instant). Pictures are preloaded as blobs.
+
+const tl = { id: null, frames: [], urls: [], loaded: 0, loading: false };
+
+function tlShow() {
+  const i = +$("tl-scrub").value;
+  const img = $("tl-frame");
+  const badge = $("tl-badge");
+  if (i >= tl.frames.length) {
+    img.hidden = true;
+    badge.textContent = "LIVE";
+    badge.classList.remove("past");
+    return;
+  }
+  let k = -1;  // the nearest picture loaded so far
+  for (let d = 0; d < tl.frames.length && k < 0; d++) {
+    if (tl.urls[i - d]) k = i - d;
+    else if (tl.urls[i + d]) k = i + d;
+  }
+  if (k >= 0) img.src = tl.urls[k];
+  img.hidden = k < 0;
+  const f = tl.frames[i];
+  badge.textContent = `${f.pct}%` + (f.layer != null ? ` · layer ${f.layer}` : "");
+  badge.classList.add("past");
+}
+
+function tlBar() {
+  const n = tl.frames.length;
+  const bar = $("tl-load");
+  bar.firstElementChild.style.width = (n ? 100 * tl.loaded / n : 0) + "%";
+  bar.classList.toggle("done", n > 0 && tl.loaded >= n);
+}
+
+async function tlPreload() {
+  if (tl.loading) return;
+  tl.loading = true;
+  const id = tl.id;
+  try {
+    const todo = [];
+    for (let n = tl.frames.length - 1; n >= 0; n--) if (!tl.urls[n]) todo.push(n);  // newest first
+    const worker = async () => {
+      while (todo.length && id === tl.id) {
+        const n = todo.shift();
+        try {
+          const r = await fetch(`/api/timelapse/${encodeURIComponent(id)}/${n}.jpg`);
+          if (!r.ok) continue;
+          const u = URL.createObjectURL(await r.blob());
+          await new Promise((ok) => { const im = new Image(); im.onload = im.onerror = ok; im.src = u; });
+          if (id !== tl.id) return;
+          tl.urls[n] = u;
+          tl.loaded++;
+          tlBar();
+          if (+$("tl-scrub").value < tl.frames.length) tlShow();
+        } catch (e) { /* the next refresh picks it up */ }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  } finally {
+    tl.loading = false;
+  }
+}
+
+async function tlRefresh() {
+  let list;
+  try {
+    const r = await fetch("/api/timelapse");
+    if (!r.ok) return;
+    list = (await r.json()).prints || [];
+  } catch (e) { return; }
+  const pick = list.find((p) => p.recording) || list[0];
+  if (!pick || !pick.frames) { $("tl-strip").hidden = true; return; }
+  const s = $("tl-scrub");
+  if (pick.id !== tl.id) {
+    tl.urls.forEach((u) => u && URL.revokeObjectURL(u));
+    Object.assign(tl, { id: pick.id, frames: [], urls: [], loaded: 0 });
+    s.value = 0;  // at live (0 frames)
+  }
+  if (pick.frames === tl.frames.length) return;
+  let meta;
+  try {
+    meta = await (await fetch(`/api/timelapse/${encodeURIComponent(pick.id)}`)).json();
+  } catch (e) { return; }
+  const wasLive = +s.value >= tl.frames.length;
+  tl.frames = meta.frames || [];
+  s.max = tl.frames.length;  // one step past the last picture: live
+  if (wasLive) s.value = tl.frames.length;
+  $("tl-strip").hidden = tl.frames.length === 0;
+  $("tl-strip").title = `${meta.file || "print"}: drag left to look back, the right end is live`;
+  tlBar();
+  tlShow();
+  tlPreload();
+}
+
+function wireMainTimelapse() {
+  const s = $("tl-scrub");
+  if (!s) return;
+  s.addEventListener("input", tlShow);
+  tlRefresh();
+  setInterval(() => { if (!document.hidden) tlRefresh(); }, 15000);
+}
+
+// ---------------------------------------------------------------------------
 // Webcam resilience — if the MJPEG stream stalls, reload it.
 
 function wireWebcamKeepalive() {
@@ -1158,6 +1262,7 @@ function noteStatusForPoll(pstatus) {
   wireHistory();
   wireRtsp();
   wireWebcamKeepalive();
+  wireMainTimelapse();
   await loadInfo();
   await loadFilament();
   await loadCanvas();

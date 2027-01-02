@@ -18,7 +18,7 @@
       <a id="update-badge" class="rail-update" hidden target="_blank" rel="noopener"></a>
       <span class="rail-sep">/</span>
       <a class="rail-btn" href="watchdog.html" title="Print watchdog: detectors and settings">Watchdog</a>
-      <a class="rail-btn" href="timelapse.html" title="A timelapse of every print">Timelapse</a>
+      <a class="rail-btn" href="timelapse.html" title="Timelapses of earlier prints">Timelapses</a>
       <a class="rail-btn" href="filament.html" title="Filament left on each CANVAS roll">Filament</a>
     </div>
     <div class="rail-group">
@@ -37,10 +37,13 @@
 
       <div class="viewport" role="img" aria-label="Live webcam feed">
         <img id="webcam" src="/stream" alt="">
-        <div class="viewport-overlay bot">
-          <a class="snap-btn" href="timelapse.html">Timelapse</a>
-          <a class="snap-btn" href="/snapshot" download="snapshot.jpg">Save snapshot</a>
-        </div>
+        <img id="tl-frame" class="tl-frame" alt="" hidden>
+        <span id="tl-badge" class="tl-badge">LIVE</span>
+      </div>
+      <div class="tl-strip" id="tl-strip" hidden>
+        <input type="range" id="tl-scrub" min="0" max="0" value="0" step="1"
+               aria-label="Scrub through this print; the right end is live">
+        <div class="tl-load" id="tl-load" title="Timelapse pictures loaded"><span></span></div>
       </div>
 
       <div class="panel job-panel">

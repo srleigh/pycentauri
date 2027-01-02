@@ -23,6 +23,11 @@ without a version bump.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **The timelapse on the main screen.** A slider under the live picture scrubs through
+  the running print's pictures (or the last print's, when idle); its right end is live,
+  and going back there switches to the live picture. The pictures preload in the
+  background (a thin bar shows how far). The Timelapse and Save snapshot buttons on the
+  picture are gone; the Timelapses page is for earlier prints.
 - **Fix: automatic calibration photographs the plate from above.** "couldn't follow
   any spot on the bed: 228 spots found ..., the longest through 2 of 30" in the field.
   The camera sits about at the gantry's height: with the bed high (Z 5 up) it sees the
