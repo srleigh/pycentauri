@@ -1105,8 +1105,8 @@ function tlShow() {
   const badge = $("tl-badge");
   if (i >= tl.frames.length) {
     img.hidden = true;
-    badge.textContent = "LIVE";
     badge.classList.remove("past");
+    badge.textContent = $("webcam").src.startsWith("blob:") ? "LIVE · stills" : "LIVE";
     return;
   }
   let k = -1;  // the nearest picture loaded so far
@@ -1200,23 +1200,74 @@ function wireMainTimelapse() {
 // Webcam resilience — if the MJPEG stream stalls, reload it.
 
 function wireWebcamKeepalive() {
+  // The live picture is an MJPEG stream. Over a slow link (a phone on Tailscale, relayed)
+  // it often never shows a frame, or freezes, and Chrome tells the page nothing either
+  // way. So: if no frame has shown after 8 s, or the picture hasn't changed for 30 s, switch
+  // to fetching single frames (/frame.jpg, the stream's newest, from the server's one
+  // camera connection) about twice a second. Every 5 minutes the stream gets another try.
   const img = $("webcam");
-  let lastChange = Date.now();
-  // Some browsers fire `load` per MJPEG frame (Firefox), others once or
-  // never (Chrome). The staleness reload is therefore a last resort with
-  // a long fuse — on a browser that never re-fires `load`, a short fuse
-  // would tear down a perfectly healthy stream on every tick, and each
-  // reload costs a fresh upstream camera connection.
-  img.addEventListener("load", () => { lastChange = Date.now(); });
+  const badge = $("tl-badge");
+  let mode = "stream";
+  let started = Date.now();
+  let lastSig = null, sameSince = Date.now();
+  const canvas = document.createElement("canvas");
+  canvas.width = 32; canvas.height = 18;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+  const signature = () => {
+    try {
+      ctx.drawImage(img, 0, 0, 32, 18);
+      const d = ctx.getImageData(0, 0, 32, 18).data;
+      let h = 0;
+      for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] + d[i + 1] + d[i + 2]) >>> 0;
+      return h;
+    } catch (e) { return null; }
+  };
+  const label = () => {
+    if (badge && !badge.classList.contains("past")) badge.textContent = mode === "stills" ? "LIVE · stills" : "LIVE";
+  };
+  const startStream = () => {
+    mode = "stream"; started = Date.now(); lastSig = null; sameSince = Date.now();
+    img.src = `/stream?t=${Date.now()}`;
+    label();
+  };
+  let prevUrl = null;
+  const stills = async () => {
+    mode = "stills";
+    label();
+    const until = Date.now() + 5 * 60 * 1000;
+    while (mode === "stills" && Date.now() < until) {
+      const t0 = Date.now();
+      if (!document.hidden) {
+        try {
+          const r = await fetch(`/frame.jpg?t=${t0}`, { cache: "no-store" });
+          if (r.ok) {
+            const u = URL.createObjectURL(await r.blob());
+            await new Promise((ok) => { const im = new Image(); im.onload = im.onerror = ok; im.src = u; });
+            img.src = u;
+            if (prevUrl) URL.revokeObjectURL(prevUrl);
+            prevUrl = u;
+          }
+        } catch (e) { /* try again next round */ }
+      }
+      await new Promise((ok) => setTimeout(ok, Math.max(0, 500 - (Date.now() - t0))));
+    }
+    if (mode === "stills") startStream();  // give the stream another chance
+  };
+
   img.addEventListener("error", () => {
-    setTimeout(() => { img.src = `/stream?t=${Date.now()}`; }, 2000);
+    if (mode === "stream") setTimeout(() => { if (mode === "stream") stills(); }, 2000);
   });
   setInterval(() => {
-    if (Date.now() - lastChange > 60000) {
-      img.src = `/stream?t=${Date.now()}`;
-      lastChange = Date.now();
+    if (mode !== "stream" || document.hidden) return;
+    if (!img.naturalWidth) {
+      if (Date.now() - started > 8000) stills();
+      return;
     }
-  }, 10000);
+    const sig = signature();
+    if (sig === null || sig !== lastSig) { lastSig = sig; sameSince = Date.now(); return; }
+    if (Date.now() - sameSince > 30000) stills();   // frozen
+  }, 2000);
 }
 
 // ---------------------------------------------------------------------------

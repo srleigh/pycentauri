@@ -23,6 +23,13 @@ without a version bump.
   `--watchdog-pause` (with `--enable-control`) also pauses the print.
 - **`centauri server` controls the printer by default** (`--no-enable-control`
   for a read-only server); the one-off CLI commands still need `--enable-control`.
+- **The live picture gets through slow connections.** Over a slow link (a phone on
+  Tailscale) the MJPEG stream often stayed black or froze. The page now notices (no
+  frame after 8 s, an unchanged picture for 30 s, or a broken stream) and switches to
+  fetching single frames about twice a second from the new `/frame.jpg` (the stream's
+  newest frame, from the server's one camera connection: no extra connection to the
+  printer). The badge then reads "LIVE · stills"; after 5 minutes the stream gets
+  another try. A healthy stream is left alone.
 - **The timelapse on the main screen.** A slider under the live picture scrubs through
   the running print's pictures (or the last print's, when idle); its right end is live,
   and going back there switches to the live picture. The pictures preload in the

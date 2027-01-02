@@ -713,6 +713,18 @@ def create_app(
             "raw": attrs.raw,
         }
 
+    @app.get("/frame.jpg", tags=["read"], response_class=Response)
+    async def frame_endpoint(manager: PrinterManager = Depends(get_manager)) -> Response:
+        """The live stream's newest frame, from the one shared camera connection. The web UI
+        polls this when the stream doesn't get through (a phone over a slow VPN)."""
+        try:
+            jpeg = await manager.camera.latest_frame()
+        except mjpeg_broadcast.CameraUnavailable as err:
+            raise HTTPException(status_code=502, detail=str(err)) from err
+        return Response(
+            content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"}
+        )
+
     @app.get("/snapshot", tags=["read"], response_class=Response)
     async def snapshot_endpoint(
         manager: PrinterManager = Depends(get_manager),

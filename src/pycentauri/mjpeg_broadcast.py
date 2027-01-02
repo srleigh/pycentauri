@@ -73,6 +73,9 @@ class CameraBroadcaster:
         self._media_type = DEFAULT_MEDIA_TYPE
         self._connected = asyncio.Event()
         self._closing = False
+        self._buf = bytearray()  # raw bytes since the last whole JPEG, to cut out frames
+        self.latest: bytes | None = None  # the newest whole frame
+        self.latest_at = 0.0  # its time (loop clock)
 
     async def subscribe(self) -> tuple[str, AsyncIterator[bytes]]:
         """Register a subscriber; returns ``(media_type, chunk iterator)``.
@@ -104,7 +107,39 @@ class CameraBroadcaster:
         finally:
             self._subscribers.discard(queue)
 
+    def _keep_latest(self, chunk: bytes) -> None:
+        """Cut whole JPEGs (FFD8 .. FFD9) out of the stream; keep the newest."""
+        buf = self._buf
+        buf += chunk
+        end = buf.rfind(b"\xff\xd9")
+        if end >= 0:
+            start = buf.rfind(b"\xff\xd8", 0, end)
+            if start >= 0:
+                self.latest = bytes(buf[start : end + 2])
+                self.latest_at = asyncio.get_running_loop().time()
+            del buf[: end + 2]
+        if len(buf) > 4_000_000:  # no frame end in sight: not a JPEG stream
+            buf.clear()
+
+    async def latest_frame(self, max_age_s: float = 10.0) -> bytes:
+        """The newest frame, at most ``max_age_s`` old (starts the reader if needed): for
+        clients that can't keep a stream going (a phone over a slow VPN)."""
+        if self._closing:
+            raise CameraUnavailable("broadcaster is shutting down")
+        if self._reader is None or self._reader.done():
+            self._connected.clear()
+            self._reader = asyncio.create_task(self._reader_loop(), name="pycentauri-mjpeg")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CONNECT_WAIT_S
+        while True:
+            if self.latest is not None and loop.time() - self.latest_at <= max_age_s:
+                return self.latest
+            if loop.time() > deadline:
+                raise CameraUnavailable("no recent camera frame")
+            await asyncio.sleep(0.1)
+
     def _fanout(self, chunk: bytes) -> None:
+        self._keep_latest(chunk)
         for queue in list(self._subscribers):
             if queue.full():
                 # Slow consumer: drop the oldest frame, keep the newest.

@@ -177,3 +177,33 @@ async def test_stale_upstream_triggers_reconnect() -> None:
     finally:
         m.STALE_TIMEOUT_S = saved
         await b.close()
+
+
+async def test_latest_frame_is_cut_out_of_the_stream() -> None:
+    # frames split across chunks, with multipart headers between them
+    f1, f2 = b"\xff\xd8one\xff\xd9", b"\xff\xd8two-two\xff\xd9"
+    data = (
+        b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+        + f1
+        + b"\r\n--frame\r\n\r\n"
+        + f2
+        + b"\r\n--fr"
+    )
+    parts = [data[i : i + 7] for i in range(0, len(data), 7)]
+
+    async def open_source() -> _Upstream:
+        async def chunks() -> AsyncIterator[bytes]:
+            for p in parts:
+                yield p
+            await asyncio.sleep(3600)
+
+        async def aclose() -> None:
+            return None
+
+        return _Upstream("multipart/x-mixed-replace; boundary=frame", chunks(), aclose)
+
+    b = CameraBroadcaster(lambda: "http://x/", open_source=open_source)
+    try:
+        assert await asyncio.wait_for(b.latest_frame(), 5) == f2
+    finally:
+        await b.close()
